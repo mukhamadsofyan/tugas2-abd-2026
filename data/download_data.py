@@ -1,8 +1,3 @@
-"""Unduh dataset Pavana dari HuggingFace ke folder data/.
-
-Jalankan dari root repo:  python data/download_data.py
-File yang sudah ada tidak diunduh ulang.
-"""
 import shutil
 from pathlib import Path
 

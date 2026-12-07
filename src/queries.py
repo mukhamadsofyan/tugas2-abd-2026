@@ -1,155 +1,287 @@
-from typing import List, Optional
+from pathlib import Path
+
 import duckdb
 import polars as pl
 
-
-def _execute_to_polars(con: duckdb.DuckDBPyConnection, sql: str) -> pl.DataFrame:
-    """Helper konversi kueri SQL DuckDB ke Polars DataFrame yang kompatibel lintas versi DuckDB."""
-    try:
-        return con.sql(sql).pl()
-    except (AttributeError, Exception):
-        return pl.from_arrow(con.execute(sql).arrow())
+# Path dihitung dari lokasi file ini, jadi tidak bergantung pada folder tempat python dijalankan.
+DATA_DIR = (Path(__file__).resolve().parent.parent / "data").as_posix()
 
 
-def query_ringkasan_wilayah(con: duckdb.DuckDBPyConnection, table_name: str = "transaksi") -> pl.DataFrame:
-    """Melakukan agregasi metrik data berdasarkan wilayah menggunakan DuckDB in-process.
+def _src(nama_file: str) -> str:
+    return f"read_parquet('{DATA_DIR}/{nama_file}')"
 
-    Args:
-        con: Koneksi database DuckDB aktif.
-        table_name: Nama tabel atau path file Parquet.
 
-    Returns:
-        pl.DataFrame: DataFrame Polars berisi ringkasan agregasi per wilayah.
-    """
-    sql = f"""
+HOTSPOT_RAW = _src("hotspot_kalimantan.parquet")
+PM25_OBS = _src("pm25_observasi_kalimantan.parquet")
+WEATHER = _src("weather_kubu_raya.parquet")
+CAMS = _src("cams_kubu_raya.parquet")
+PRAKIRAAN = _src("prakiraan_cuaca_kalimantan.parquet")
+
+# Zona waktu untuk memotong tanggal. Data cuaca/CAMS = 1018 hari penuh di UTC.
+# Kalau diganti ke 'Asia/Pontianak' (WIB), hari pertama dan terakhir tidak penuh 24 jam;
+# fungsi harian memberi kolom n_jam dan membuang hari tidak penuh secara default.
+TZ = "UTC"
+if TZ not in {"UTC", "Asia/Jakarta", "Asia/Pontianak"}:
+    raise ValueError("TZ tidak dikenal")
+
+# Deduplikasi hotspot. Ubah ke True HANYA kalau cek_duplikat() menunjukkan ada duplikat.
+# Aturan: titik dengan (lat, lon, acquired_at) sama dianggap satu; kalau ada beberapa sensor,
+# baris yang source_sensor-nya BUKAN 'NRT' diutamakan (asumsi: SP lebih final dari NRT).
+# Cek dulu nilai source_sensor yang sebenarnya, sesuaikan kalau penamaannya beda.
+DEDUP = False
+
+if DEDUP:
+    HOTSPOT = f"""(
+        SELECT * FROM {HOTSPOT_RAW}
+        QUALIFY ROW_NUMBER() OVER (
+            PARTITION BY lat, lon, acquired_at
+            ORDER BY (source_sensor ILIKE '%NRT%') ASC
+        ) = 1
+    )"""
+else:
+    HOTSPOT = HOTSPOT_RAW
+
+
+def _sql(con: duckdb.DuckDBPyConnection, sql: str) -> pl.DataFrame:
+    return con.sql(sql).pl()
+
+
+# ---------------------------------------------------------------- utilitas
+
+def cek_nilai_unik(con, source: str, kolom: str) -> pl.DataFrame:
+    """Nilai unik suatu kolom beserta jumlahnya (NULL ikut dihitung)."""
+    return _sql(con, f"SELECT {kolom}, COUNT(*) AS n FROM {source} GROUP BY 1 ORDER BY n DESC")
+
+
+def cek_duplikat(con) -> pl.DataFrame:
+    """Diagnosis duplikat hotspot pada data mentah (hanya memakai kolom yang pasti ada)."""
+    return _sql(con, f"""
         SELECT
-            wilayah,
-            COUNT(*) AS total_transaksi,
-            ROUND(AVG(nilai_metrik), 2) AS rata_rata_metrik,
-            ROUND(MIN(nilai_metrik), 2) AS nilai_minimum,
-            ROUND(MAX(nilai_metrik), 2) AS nilai_maksimum,
-            ROUND(SUM(nilai_metrik), 2) AS total_metrik
-        FROM {table_name}
-        GROUP BY wilayah
-        ORDER BY total_transaksi DESC;
+            (SELECT COUNT(*) FROM {HOTSPOT_RAW}) AS total,
+            (SELECT COUNT(*) FROM (SELECT DISTINCT * FROM {HOTSPOT_RAW})) AS unik_semua_kolom,
+            (SELECT COUNT(*) FROM (SELECT DISTINCT lat, lon, acquired_at FROM {HOTSPOT_RAW})) AS unik_lat_lon_waktu
+    """)
+
+
+def periode_per_sensor(con) -> pl.DataFrame:
+    """Rentang waktu dan jumlah baris tiap source_sensor (apakah NRT dan SP berbagi periode)."""
+    return _sql(con, f"""
+        SELECT source_sensor, MIN(acquired_at) AS awal, MAX(acquired_at) AS akhir, COUNT(*) AS n
+        FROM {HOTSPOT_RAW}
+        GROUP BY 1 ORDER BY 1
+    """)
+
+
+# ---------------------------------------------------------------- hotspot
+
+def hotspot_harian(con, confidence=None, sertakan_null: bool = False) -> pl.DataFrame:
+    """Jumlah hotspot dan total FRP per hari se-Kalimantan.
+
+    confidence: list confidence_class, mis. ['h', 'n']. None = semua baris (termasuk NULL).
+    sertakan_null: kalau confidence diberikan, True = baris confidence NULL ikut dihitung.
     """
-    return _execute_to_polars(con, sql)
+    filt = ""
+    if confidence:
+        daftar = ",".join(repr(c) for c in confidence)
+        kondisi = f"confidence_class IN ({daftar})"
+        if sertakan_null:
+            kondisi += " OR confidence_class IS NULL"
+        filt = f"WHERE {kondisi}"
+    return _sql(con, f"""
+        SELECT CAST(acquired_at AT TIME ZONE '{TZ}' AS DATE) AS tanggal,
+               COUNT(*) AS n_hotspot,
+               ROUND(SUM(frp_mw), 2) AS total_frp_mw
+        FROM {HOTSPOT} {filt}
+        GROUP BY 1 ORDER BY 1
+    """)
 
 
-def query_agregasi_temporal(
-    con: duckdb.DuckDBPyConnection,
-    table_name: str = "transaksi",
-    time_col: str = "tanggal",
-    interval: str = "1 DAY"
-) -> pl.DataFrame:
-    """Melakukan windowing agregasi waktu menggunakan DuckDB.
+def hotspot_bulanan(con) -> pl.DataFrame:
+    """Jumlah hotspot per bulan."""
+    return _sql(con, f"""
+        SELECT date_trunc('month', CAST(acquired_at AT TIME ZONE '{TZ}' AS DATE)) AS bulan,
+               COUNT(*) AS n_hotspot
+        FROM {HOTSPOT}
+        GROUP BY 1 ORDER BY 1
+    """)
 
-    Args:
-        con: Koneksi DuckDB aktif.
-        table_name: Nama tabel atau file Parquet.
-        time_col: Nama kolom bertipe tanggal/waktu.
-        interval: Interval truncating waktu (misal '1 DAY', '1 MONTH').
 
-    Returns:
-        pl.DataFrame: Deret waktu hasil agregasi.
+def hotspot_per_grid(con, res: float = 0.5, top_n: int = 20) -> pl.DataFrame:
+    """Pengganti 'per wilayah': grid res x res derajat (0.5 derajat sekitar 55 km)."""
+    return _sql(con, f"""
+        SELECT FLOOR(lat / {res}) * {res} AS lat_grid,
+               FLOOR(lon / {res}) * {res} AS lon_grid,
+               COUNT(*) AS n_hotspot,
+               ROUND(AVG(frp_mw), 2) AS rata_frp
+        FROM {HOTSPOT}
+        GROUP BY 1, 2
+        ORDER BY n_hotspot DESC
+        LIMIT {top_n}
+    """)
+
+
+# ---------------------------------------------------------------- PM2.5 observasi
+
+def pm25_per_stasiun(con) -> pl.DataFrame:
+    """Ringkasan PM2.5 observasi per stasiun (n kecil, hati-hati menafsirkan)."""
+    return _sql(con, f"""
+        SELECT stasiun,
+               COUNT(*) AS n,
+               ROUND(AVG(pm25_ug_m3), 2) AS rata_pm25,
+               ROUND(MEDIAN(pm25_ug_m3), 2) AS median_pm25,
+               ROUND(MAX(pm25_ug_m3), 2) AS maks_pm25
+        FROM {PM25_OBS}
+        GROUP BY 1 ORDER BY rata_pm25 DESC
+    """)
+
+
+# ---------------------------------------------------------------- cuaca + CAMS
+
+def cuaca_cams_harian(con, hanya_hari_penuh: bool = True) -> pl.DataFrame:
+    """Gabungan cuaca + CAMS Kubu Raya per hari (join per jam lalu diagregasi).
+
+    n_jam = jumlah jam yang tergabung pada hari itu. hanya_hari_penuh=True membuang hari
+    dengan n_jam < 24 (relevan kalau TZ bukan UTC).
     """
-    sql = f"""
-        SELECT
-            date_trunc('{interval.split()[-1].lower()}', {time_col}) AS periode_waktu,
-            COUNT(*) AS volume,
-            ROUND(AVG(nilai_metrik), 2) AS rata_nilai,
-            ROUND(SUM(nilai_metrik), 2) AS total_nilai
-        FROM {table_name}
+    having = "HAVING COUNT(*) = 24" if hanya_hari_penuh else ""
+    return _sql(con, f"""
+        SELECT CAST(w.valid_at AT TIME ZONE '{TZ}' AS DATE) AS tanggal,
+               COUNT(*) AS n_jam,
+               ROUND(AVG(c.pm25_ug_m3), 2) AS pm25_cams,
+               ROUND(AVG(w.temperature_c), 2) AS suhu,
+               ROUND(AVG(w.rh_pct), 1) AS rh,
+               ROUND(SUM(w.precip_mm), 2) AS hujan_mm,
+               ROUND(AVG(w.wind_speed_ms), 2) AS angin_ms,
+               ROUND(AVG(w.boundary_layer_height_m), 0) AS pblh
+        FROM {WEATHER} w
+        JOIN {CAMS} c USING (valid_at)
         GROUP BY 1
-        ORDER BY 1 ASC;
-    """
-    return _execute_to_polars(con, sql)
+        {having}
+        ORDER BY 1
+    """)
 
 
-def query_distribusi_kategori(con: duckdb.DuckDBPyConnection, table_name: str = "transaksi") -> pl.DataFrame:
-    """Menghitung sebaran frekuensi dan kontribusi persentase per kategori data."""
-    sql = f"""
-        WITH hitung_total AS (
-            SELECT COUNT(*) AS grand_total FROM {table_name}
+def dataset_harian_kubu_raya(con, radius_deg: float = 1.0, hanya_hari_penuh: bool = True) -> pl.DataFrame:
+    """Tabel analisis utama: cuaca + CAMS per hari, ditambah hotspot di sekitar Kubu Raya."""
+    having = "HAVING COUNT(*) = 24" if hanya_hari_penuh else ""
+    return _sql(con, f"""
+        WITH pusat AS (
+            SELECT AVG(lat) AS lat0, AVG(lon) AS lon0 FROM {WEATHER}
+        ),
+        hs AS (
+            SELECT CAST(h.acquired_at AT TIME ZONE '{TZ}' AS DATE) AS tanggal,
+                   COUNT(*) AS n_hotspot_sekitar,
+                   SUM(h.frp_mw) AS frp_sekitar
+            FROM {HOTSPOT} h, pusat p
+            WHERE h.lat BETWEEN p.lat0 - {radius_deg} AND p.lat0 + {radius_deg}
+              AND h.lon BETWEEN p.lon0 - {radius_deg} AND p.lon0 + {radius_deg}
+            GROUP BY 1
+        ),
+        cw AS (
+            SELECT CAST(w.valid_at AT TIME ZONE '{TZ}' AS DATE) AS tanggal,
+                   COUNT(*) AS n_jam,
+                   AVG(c.pm25_ug_m3) AS pm25_cams,
+                   AVG(w.temperature_c) AS suhu,
+                   AVG(w.rh_pct) AS rh,
+                   SUM(w.precip_mm) AS hujan_mm,
+                   AVG(w.wind_speed_ms) AS angin_ms
+            FROM {WEATHER} w
+            JOIN {CAMS} c USING (valid_at)
+            GROUP BY 1
+            {having}
         )
-        SELECT
-            t.kategori,
-            COUNT(*) AS jumlah_item,
-            ROUND(COUNT(*) * 100.0 / h.grand_total, 2) AS persentase_kontribusi,
-            ROUND(AVG(t.nilai_metrik), 2) AS rata_rata
-        FROM {table_name} t, hitung_total h
-        GROUP BY t.kategori, h.grand_total
-        ORDER BY jumlah_item DESC;
-    """
-    return _execute_to_polars(con, sql)
+        SELECT cw.tanggal,
+               cw.n_jam,
+               ROUND(cw.pm25_cams, 2) AS pm25_cams,
+               ROUND(cw.suhu, 2) AS suhu,
+               ROUND(cw.rh, 1) AS rh,
+               ROUND(cw.hujan_mm, 2) AS hujan_mm,
+               ROUND(cw.angin_ms, 2) AS angin_ms,
+               COALESCE(hs.n_hotspot_sekitar, 0) AS n_hotspot_sekitar,
+               ROUND(COALESCE(hs.frp_sekitar, 0), 2) AS frp_sekitar
+        FROM cw
+        LEFT JOIN hs USING (tanggal)
+        ORDER BY cw.tanggal
+    """)
 
 
-def query_top_n(
-    con: duckdb.DuckDBPyConnection,
-    table_name: str = "transaksi",
-    group_col: str = "wilayah",
-    metric_col: str = "nilai_metrik",
-    n: int = 10
-) -> pl.DataFrame:
-    """Mengambil Top-N grup berdasarkan jumlah agregat tertentu."""
-    sql = f"""
-        SELECT
-            {group_col},
-            COUNT(*) AS total_frekuensi,
-            ROUND(SUM({metric_col}), 2) AS akumulasi_metrik
-        FROM {table_name}
-        GROUP BY {group_col}
-        ORDER BY akumulasi_metrik DESC
-        LIMIT {n};
-    """
-    return _execute_to_polars(con, sql)
+# ---------------------------------------------------------------- Polars
 
-
-
-def hitung_moving_average_polars(
-    df: pl.DataFrame,
-    col_name: str = "rata_nilai",
-    window_size: int = 7
-) -> pl.DataFrame:
-    """Menghitung rata-rata bergerak (moving average) menggunakan Polars Expressions.
-
-    Args:
-        df: DataFrame input dengan kolom terurut.
-        col_name: Nama kolom numerik target.
-        window_size: Ukuran jendela geser (misal 7 hari).
-
-    Returns:
-        pl.DataFrame: DataFrame dengan kolom baru berisi nilai moving average.
-    """
-    return df.with_columns(
-        pl.col(col_name)
-        .rolling_mean(window_size=window_size)
-        .round(2)
-        .alias(f"ma_{window_size}d")
+def moving_average(df: pl.DataFrame, kolom: str, window: int = 7, urut: str = "tanggal") -> pl.DataFrame:
+    """Rata-rata bergerak (trailing). window-1 baris pertama bernilai null."""
+    return (
+        df.sort(urut)
+          .with_columns(
+              pl.col(kolom).rolling_mean(window_size=window).round(2).alias(f"ma_{window}_{kolom}")
+          )
     )
 
 
-def deteksi_anomali_iqr_polars(
-    df: pl.DataFrame,
-    col_name: str = "nilai_metrik",
-    multiplier: float = 1.5
-) -> pl.DataFrame:
-    """Mendeteksi data pencilan (outlier) menggunakan metode Interquartile Range (IQR) di Polars.
-
-    Args:
-        df: DataFrame input.
-        col_name: Nama kolom numerik.
-        multiplier: Faktor pengali IQR (default 1.5).
-
-    Returns:
-        pl.DataFrame: DataFrame dengan kolom boolean 'is_outlier'.
-    """
-    q1 = df[col_name].quantile(0.25)
-    q3 = df[col_name].quantile(0.75)
+def deteksi_outlier_iqr(df: pl.DataFrame, kolom: str, k: float = 1.5) -> pl.DataFrame:
+    """Tandai outlier dengan metode IQR di kolom `is_outlier` (null tetap null)."""
+    q1, q3 = df[kolom].quantile(0.25), df[kolom].quantile(0.75)
     iqr = q3 - q1
-    lower_bound = q1 - (multiplier * iqr)
-    upper_bound = q3 + (multiplier * iqr)
-
     return df.with_columns(
-        ((pl.col(col_name) < lower_bound) | (pl.col(col_name) > upper_bound)).alias("is_outlier")
+        ((pl.col(kolom) < q1 - k * iqr) | (pl.col(kolom) > q3 + k * iqr)).alias("is_outlier")
     )
+
+
+# ---------------------------------------------------------------- pengecekan
+
+if __name__ == "__main__":
+    con = duckdb.connect()
+    pl.Config.set_tbl_rows(50)
+    pl.Config.set_tbl_cols(-1)
+
+    # 0. diagnosis duplikat (data mentah) dan status DEDUP
+    print("DEDUP aktif:", DEDUP)
+    print(periode_per_sensor(con))
+    dup = cek_duplikat(con)
+    print(dup)
+
+    # Total dihitung langsung dari sumber yang dipakai, bukan angka yang ditulis manual.
+    total = con.sql(f"SELECT COUNT(*) FROM {HOTSPOT}").fetchone()[0]
+    print("total hotspot dipakai:", total)
+    if DEDUP:
+        assert total == dup["unik_lat_lon_waktu"][0], "hasil dedup tidak sama dengan unik_lat_lon_waktu"
+
+    # 1-3. semua agregasi hotspot harus menjumlah ke total baris
+    hh = hotspot_harian(con)
+    assert hh["n_hotspot"].sum() == total, "hotspot_harian tidak cocok"
+    assert hotspot_bulanan(con)["n_hotspot"].sum() == total, "hotspot_bulanan tidak cocok"
+    assert hotspot_per_grid(con, top_n=10**9)["n_hotspot"].sum() == total, "hotspot_per_grid tidak cocok"
+
+    # 4. filter confidence + NULL harus menjumlah ke total
+    tanpa_null = hotspot_harian(con, ["l", "n", "h"])["n_hotspot"].sum()
+    dengan_null = hotspot_harian(con, ["l", "n", "h"], sertakan_null=True)["n_hotspot"].sum()
+    n_null = con.sql(f"SELECT COUNT(*) FROM {HOTSPOT} WHERE confidence_class IS NULL").fetchone()[0]
+    assert tanpa_null + n_null == total and dengan_null == total, "filter confidence tidak konsisten"
+
+    # 5. join cuaca+CAMS: jumlah hari = jumlah jam / 24 (hanya valid untuk TZ=UTC)
+    n_jam_join = con.sql(f"SELECT COUNT(*) FROM {WEATHER} w JOIN {CAMS} c USING (valid_at)").fetchone()[0]
+    cc = cuaca_cams_harian(con)
+    print("jam join:", n_jam_join, "| hari penuh:", cc.height)
+    if TZ == "UTC":
+        assert cc.height == n_jam_join // 24, "jumlah hari cuaca+CAMS tidak cocok"
+    assert (cc["n_jam"] == 24).all(), "ada hari tidak penuh"
+
+    # 6. dataset utama: satu baris per hari, tidak ada tanggal ganda
+    ds = dataset_harian_kubu_raya(con)
+    assert ds.height == cc.height and ds["tanggal"].is_unique().all(), "dataset harian tidak konsisten"
+
+    # 7. nilai unik
+    print(cek_nilai_unik(con, HOTSPOT, "confidence_class"))
+    print(cek_nilai_unik(con, PM25_OBS, "is_demo"))
+    print(cek_nilai_unik(con, PRAKIRAAN, "is_demo"))
+
+    # 8. rentang waktu
+    print(con.sql(f"SELECT MIN(acquired_at) AS awal, MAX(acquired_at) AS akhir FROM {HOTSPOT}").pl())
+    print(con.sql(f"SELECT MIN(valid_at) AS awal, MAX(valid_at) AS akhir FROM {WEATHER}").pl())
+
+    # 9. cek mata
+    print(hh.head())
+    print(pm25_per_stasiun(con))
+    print(ds.head(10))
+    print(ds.describe())
+
+    print("semua cek lolos")
