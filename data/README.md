@@ -38,13 +38,13 @@ Hal yang perlu diperhatikan saat memakai data ini:
 
 ## Instruksi Pengunduhan & Penyiapan Data
 
-Data diunduh dari HuggingFace pakai library `huggingface_hub`.
+Data diunduh dari HuggingFace pakai library `huggingface_hub` (sudah ada di `requirements.txt`).
 
 ```bash
-pip install huggingface_hub
+pip install -r requirements.txt
 ```
 
-Lalu jalankan skrip berikut (di repo kami: `src/download_data.py`). File yang sudah ada tidak diunduh ulang.
+Lalu jalankan skrip berikut dari root repo (simpan sebagai file lokal, misalnya `download_data.py`, atau tempel ke terminal Python). File yang sudah ada tidak diunduh ulang.
 
 ```python
 from pathlib import Path
@@ -52,7 +52,7 @@ import shutil
 from huggingface_hub import hf_hub_download
 
 REPO_ID = "myudak/pavana"
-REVISION = "ISI_COMMIT_HASH"  # commit hash dataset, supaya datanya tidak berubah
+REVISION = "561c950e53753fe09e323ba5625ae3a4e3520496"  # commit hash dataset, supaya datanya tidak berubah
 DATA_DIR = Path("data")
 DATA_DIR.mkdir(exist_ok=True)
 
@@ -155,5 +155,5 @@ Tabel `bmkg_weather`:
 | `valid_at_utc` | Datetime | Waktu berlaku prakiraan (UTC) |
 | `suhu_c` | Float64 | Prakiraan suhu (°C) |
 | `hujan_mm` | Float64 | Prakiraan curah hujan (mm) |
-| `angin_ms` | Float64 | Prakiraan kecepatan angin (m/s) |
+| `angin_ms` | Float64 | Kecepatan angin (m/s) |
 | `cuaca` | Utf8 | Kondisi cuaca |
