@@ -1,27 +1,23 @@
-from pathlib import Path
-
-import duckdb
 import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
-import polars as pl
 import streamlit as st
+
+from src import queries as q
 
 st.set_page_config(page_title="PAVANA | Kualitas Udara Kubu Raya", layout="wide",
                    initial_sidebar_state="expanded")
 
-_HERE = Path(__file__).resolve().parent
-DATA = next((p for p in (_HERE / "data", _HERE.parent / "data", Path("data")) if p.exists()), Path("data"))
+REPO_HF = "SoftMottionn/karhutla-kalimantan"
 FILES = {
-    "Harian Kubu Raya": DATA / "harian_kubu_raya.parquet",
-    "CAMS Kubu Raya": DATA / "cams_kubu_raya.parquet",
-    "Cuaca Kubu Raya": DATA / "weather_kubu_raya.parquet",
-    "Hotspot Kalimantan": DATA / "hotspot_kalimantan.parquet",
-    "Observasi PM2.5 stasiun": DATA / "pm25_observasi_kalimantan.parquet",
-    "Prakiraan cuaca Kalimantan": DATA / "prakiraan_cuaca_kalimantan.parquet",
+    "Harian Kubu Raya": "harian",
+    "CAMS Kubu Raya": "cams",
+    "Cuaca Kubu Raya": "cuaca",
+    "Hotspot Kalimantan": "hotspot",
+    "Observasi PM2.5 stasiun": "pm25",
+    "Prakiraan cuaca Kalimantan": "prakiraan",
 }
-F_HARIAN, F_HOTSPOT, F_PM25 = FILES["Harian Kubu Raya"], FILES["Hotspot Kalimantan"], FILES["Observasi PM2.5 stasiun"]
 
 # Palet: biru-ungu keabuan seperti referensi dashboard gelap, warna AQI tetap standar
 INK, SOFT, LINE, BRAND = "#eef0f7", "#959bb5", "#2b2e44", "#7c83e6"
@@ -176,6 +172,8 @@ section[data-testid="stSidebar"] div[role="radiogroup"] label:has(input:checked)
 .hero .pl {flex-wrap:wrap;}
 .tile {background:transparent; border:0; border-top:2px solid #27403f; border-radius:0; padding:.8rem .1rem;}
 .tile .v {font-size:1.75rem; font-weight:500;}
+div[data-testid="stMetric"] {border-top:2px solid #27403f; padding:.8rem .1rem;}
+div[data-testid="stMetricValue"] {font-family:'Fraunces',Georgia,serif; font-size:1.6rem;}
 .card, .guide, div[data-testid="stPlotlyChart"] {background:#15272a; border-color:#27403f;}
 .row2 {border-bottom-color:#27403f;}
 div[data-testid="stDataFrame"], div[data-testid="stExpander"] {border-color:#27403f;}
@@ -277,9 +275,18 @@ def legend():
     html(f'<div class="legend">{items}</div>')
 
 
-def tile(label, value, unit=""):
-    u = f"<small>{unit}</small>" if unit else ""
-    return f'<div class="tile"><div class="l">{label}</div><div class="v">{value}{u}</div></div>'
+def metric(wadah, label, value, unit=""):
+    wadah.metric(label, f"{value} {unit}".strip())
+
+
+def insight(teks):
+    st.info(teks, icon="💡")
+
+
+def korelasi(a, b):
+    """Spearman = Pearson atas peringkat (tidak butuh scipy)."""
+    d = pd.DataFrame({"a": a, "b": b}).dropna()
+    return d["a"].rank().corr(d["b"].rank())
 
 
 # --------------------------------------------------------------------------
@@ -287,59 +294,43 @@ def tile(label, value, unit=""):
 # --------------------------------------------------------------------------
 @st.cache_data(show_spinner="Memuat data harian")
 def load_harian():
-    df = pl.read_parquet(F_HARIAN).to_pandas()
-    c = df.columns
-    k = {"tgl": pick(c, "tanggal", "date", "tgl"), "pm": pick(c, "pm25", "pm2_5"),
-         "hot": pick(c, "n_hotspot", "hotspot"), "frp": pick(c, "frp"),
-         "hujan": pick(c, "hujan", "precip", "rain"), "rh": pick(c, "rh", "lembab", "humid"),
-         "angin": pick(c, "angin", "wind"), "suhu": pick(c, "suhu", "temp")}
+    df = q.baca_tabel(q.koneksi(), "harian").to_pandas()
+    k = {"tgl": "tanggal", "pm": "pm25_cams", "hot": "n_hotspot_sekitar", "frp": "frp_sekitar",
+         "hujan": "hujan_mm", "rh": "rh", "angin": "angin_ms", "suhu": "suhu"}
     df[k["tgl"]] = to_dt(df[k["tgl"]])
     df = df.dropna(subset=[k["tgl"]]).sort_values(k["tgl"]).reset_index(drop=True)
     df["aqi"] = df[k["pm"]].apply(aqi_us)
     return df, k
 
 
-@st.cache_data
-def load_any(path):
-    return pl.read_parquet(path).to_pandas()
-
-
-@st.cache_data
-def hotspot_meta():
-    desc = duckdb.sql(f"DESCRIBE SELECT * FROM read_parquet('{F_HOTSPOT.as_posix()}')").df()
-    cols, tipe = desc["column_name"].tolist(), dict(zip(desc["column_name"], desc["column_type"]))
-    m = {"tgl": pick(cols, "acq_date", "tanggal", "date", "bulan"), "lat": pick(cols, "latitude", "lat"),
-         "lon": pick(cols, "longitude", "lon"), "frp": pick(cols, "frp"),
-         "sensor": pick(cols, "source_sensor", "sensor", "satellite")}
-    t = m["tgl"]
-    m["expr"] = (f"COALESCE(TRY_CAST({t} AS DATE), CAST(TRY_STRPTIME({t}, '%d-%m-%Y') AS DATE))"
-                 if "VARCHAR" in tipe[t].upper() else f"CAST({t} AS DATE)")
-    return m
+@st.cache_data(show_spinner="Memuat data")
+def load_any(nama):
+    return q.baca_tabel(q.koneksi(), nama).to_pandas()
 
 
 @st.cache_data(show_spinner="Menghitung hotspot per bulan")
 def hotspot_bulanan():
-    m = hotspot_meta()
-    sel = f"{m['sensor']} AS sensor" if m["sensor"] else "'semua' AS sensor"
-    out = duckdb.sql(f"""SELECT date_trunc('month', {m['expr']}) AS bulan, {sel}, COUNT(*) AS n
-        FROM read_parquet('{F_HOTSPOT.as_posix()}') GROUP BY 1, 2 ORDER BY 1""").df()
+    out = q.hotspot_bulanan_sensor(q.koneksi()).to_pandas()
     out["bulan"] = pd.to_datetime(out["bulan"])
     return out
 
 
 @st.cache_data(show_spinner="Mengambil titik hotspot")
 def hotspot_titik(awal, akhir, sensors, frp_min, batas):
-    m = hotspot_meta()
-    where = [f"{m['expr']} BETWEEN DATE '{awal}' AND DATE '{akhir}'"]
-    if m["sensor"] and sensors:
-        where.append(f"{m['sensor']} IN (" + ", ".join("'" + s.replace("'", "''") + "'" for s in sensors) + ")")
-    if m["frp"] and frp_min > 0:
-        where.append(f"COALESCE({m['frp']}, 0) >= {float(frp_min)}")
-    q = f"""SELECT {m['lat']} AS lat, {m['lon']} AS lon, {m['frp'] or 'NULL'} AS frp
-            FROM read_parquet('{F_HOTSPOT.as_posix()}') WHERE {' AND '.join(where)}"""
-    total = duckdb.connect().execute(f"SELECT COUNT(*) FROM ({q})").fetchall()[0][0]
-    df = duckdb.sql(f"{q} USING SAMPLE {int(batas)} ROWS").df() if total > batas else duckdb.sql(q).df()
-    return df, total
+    pts, total = q.hotspot_titik(q.koneksi(), awal, akhir, sensors, frp_min, batas)
+    return pts.to_pandas(), total
+
+
+@st.cache_data(show_spinner="Memeriksa berkas")
+def info_berkas():
+    con = q.koneksi()
+    return [(n, q.jumlah_baris(con, t), q.skema(con, t).height) for n, t in FILES.items()]
+
+
+@st.cache_data
+def skema_dan_cuplikan(nama, n):
+    con = q.koneksi()
+    return q.skema(con, nama).to_pandas(), q.baca_tabel(con, nama, n).to_pandas()
 
 
 def peta(pts, mode="Kepadatan", h=520):
@@ -368,11 +359,12 @@ def peta(pts, mode="Kepadatan", h=520):
 INK, SOFT, LINE, BRAND, GRID = "#eef3ee", "#93aaa6", "#27403f", "#f2a65a", "#223a3b"
 
 
-if not F_HARIAN.exists():
-    st.error(f"File {F_HARIAN.name} tidak ditemukan di {DATA}. Jalankan data/download_data.py lalu src/analisis.py.")
+try:
+    df, K = load_harian()
+except Exception as err:
+    st.error(f"Data tidak bisa dibaca dari Hugging Face ({REPO_HF}). Coba muat ulang halaman.")
+    st.exception(err)
     st.stop()
-
-df, K = load_harian()
 T, PM = K["tgl"], K["pm"]
 last = df.iloc[-1]
 
@@ -384,16 +376,13 @@ with st.sidebar:
         <div><div class="t">PAVANA</div><div class="s">Asap dan titik panas Kalimantan</div></div></div>''')
     page = st.radio("Menu", MENU, label_visibility="collapsed")
     html(f'''<div class="sidecard"><div class="a">Status data</div>
-        <div class="b"><span class="dot"></span>Terbarui</div>
+        <div class="b"><span class="dot"></span>Tersedia</div>
         <div class="c">Data harian hingga {last[T].strftime('%d-%m-%Y')}.<br>PM2.5 dari model CAMS, hotspot dari NASA FIRMS.</div></div>''')
 
 
-def explorer(path, judul_, key):
+def explorer(nama, judul_, key):
     """Penjelajah generik untuk berkas yang skemanya tidak tetap."""
-    if not Path(path).exists():
-        st.info(f"Berkas {Path(path).name} belum ada di folder data.")
-        return
-    d = load_any(path).copy()
+    d = load_any(nama).copy()
     tc = next((c for c in d.columns if any(k in c.lower() for k in ("tanggal", "date", "time", "waktu", "tgl"))), None)
     if tc is None:
         tc = next((c for c in d.columns if pd.api.types.is_datetime64_any_dtype(d[c])), None)
@@ -401,24 +390,25 @@ def explorer(path, judul_, key):
         d[tc] = to_dt(d[tc])
         if d[tc].isna().mean() > 0.5:
             tc = None
-    num = [c for c in d.columns if pd.api.types.is_numeric_dtype(d[c]) and c != tc]
+    num = [c for c in d.columns if pd.api.types.is_numeric_dtype(d[c]) and not pd.api.types.is_bool_dtype(d[c]) and c != tc]
+    d[num] = d[num].astype(float)  # Plotly menolak campuran int dan float pada satu grafik
     cats = [c for c in d.columns if c not in num and c != tc and d[c].nunique() <= 60]
     c1, c2, c3 = st.columns(3)
-    c1.markdown(tile("Baris", fmt(len(d))), unsafe_allow_html=True)
-    c2.markdown(tile("Kolom", len(d.columns)), unsafe_allow_html=True)
+    metric(c1, "Baris", fmt(len(d)))
+    metric(c2, "Kolom", len(d.columns))
     if tc:
-        c3.markdown(tile("Rentang", f"{d[tc].min():%d-%m-%Y}", f"s/d {d[tc].max():%d-%m-%Y}"), unsafe_allow_html=True)
+        metric(c3, "Data terakhir", f"{d[tc].max():%d-%m-%Y}")
     if tc and num:
         st.markdown("")
-        pilih = st.multiselect("Variabel", num, default=num[:3], key=f"v{key}")
-        o1, o2 = st.columns(2)
-        harian = o1.checkbox("Rata-rata harian", value=len(d) > 5000, key=f"h{key}")
+        sb = st.sidebar
+        pilih = sb.multiselect("Variabel", num, default=num[:3], key=f"v{key}")
+        harian = sb.checkbox("Rata-rata harian", value=len(d) > 5000, key=f"h{key}")
         filt = None
         if cats:
-            kc = o2.selectbox("Filter berdasarkan", ["(tidak ada)"] + cats, key=f"fc{key}")
+            kc = sb.selectbox("Filter berdasarkan", ["(tidak ada)"] + cats, key=f"fc{key}")
             if kc != "(tidak ada)":
-                filt = (kc, st.multiselect(kc, sorted(d[kc].dropna().unique().tolist()),
-                                           default=sorted(d[kc].dropna().unique().tolist())[:3], key=f"fv{key}"))
+                opsi = sorted(d[kc].dropna().unique().tolist())
+                filt = (kc, sb.multiselect(kc, opsi, default=opsi[:3], key=f"fv{key}"))
         s = d if not filt else d[d[filt[0]].isin(filt[1])]
         if pilih and not s.empty:
             if harian:
@@ -427,11 +417,14 @@ def explorer(path, judul_, key):
                           color=filt[0] if (filt and not harian and len(pilih) == 1) else None)
             fig.update_traces(line=dict(width=1.8))
             fig.update_layout(xaxis=dict(rangeslider=dict(visible=True, thickness=0.05)))
+            fig.update_layout(title=judul(judul_))
             show(style(fig, 400))
+        else:
+            st.warning("Tidak ada data untuk pilihan ini. Pilih minimal satu variabel dan nilai filter.")
     elif num:
         st.markdown("")
         sx = st.selectbox("Variabel", num, key=f"s{key}")
-        show(style(px.histogram(d, x=sx, nbins=40, color_discrete_sequence=[BRAND]), 320, legend=False, unified=False))
+        show(style(px.histogram(d, x=sx, nbins=40, color_discrete_sequence=[BRAND], title=f"Sebaran {sx}"), 320, legend=False, unified=False))
     st.markdown("**Tabel**")
     table(d.head(1000), height=320)
     st.download_button("Unduh CSV (1.000 baris pertama)", d.head(1000).to_csv(index=False).encode("utf-8"),
@@ -467,30 +460,29 @@ if page == "Kualitas udara":
         if ada:
             tc_ = st.columns(len(ada))
             for cc, (lab, col, u) in zip(tc_, ada):
-                cc.markdown(tile(lab, fmt(last[col], 0 if lab == "Hotspot sekitar" else 1), u), unsafe_allow_html=True)
+                metric(cc, lab, fmt(last[col], 0 if lab == "Hotspot sekitar" else 1), u)
 
         html('<div class="sec">Indeks harian</div>')
-        n30 = st.radio("Rentang", [30, 60, 90], horizontal=True, format_func=lambda x: f"{x} hari terakhir",
-                       label_visibility="collapsed")
+        n30 = st.sidebar.selectbox("Rentang indeks harian", [30, 60, 90], format_func=lambda x: f"{x} hari terakhir")
         x = df.tail(n30)
         fig = go.Figure(go.Bar(x=x[T], y=x["aqi"], marker_color=[kat(v)[2] for v in x["aqi"]],
                                marker_cornerradius=4,
                                hovertemplate="%{x|%d-%m-%Y}: AQI %{y}<extra></extra>"))
-        fig.update_layout(yaxis=dict(title="AQI US"), bargap=0.25)
+        fig.update_layout(title=judul("AQI harian Kubu Raya"), yaxis=dict(title="AQI US"), xaxis=dict(title="Tanggal"), bargap=0.25)
         show(style(fig, 300, legend=False, unified=False))
         legend()
+        buruk = int((x["aqi"] > 100).sum())
+        insight(f"Dalam {len(x)} hari terakhir, {buruk} hari ber-AQI di atas 100. Rata-rata PM2.5 {fmt(x[PM].mean(), 1)} µg/m³, "
+                f"dibandingkan {fmt(df[PM].mean(), 1)} µg/m³ pada seluruh periode.")
 
         html('<div class="sec">Hotspot 7 hari terakhir di Kalimantan</div>')
-        if F_HOTSPOT.exists():
-            ak = last[T].date()
-            pts, tot = hotspot_titik(str(ak - pd.Timedelta(days=6)), str(ak), (), 0, 8000)
-            if pts.empty:
-                st.info("Tidak ada hotspot pada 7 hari terakhir.")
-            else:
-                show(peta(pts, "Titik", 400))
-                note(f"{fmt(tot)} deteksi satelit pada 7 hari hingga {ak:%d-%m-%Y}. Titik ungu adalah Kubu Raya.")
+        ak = last[T].date()
+        pts, tot = hotspot_titik(ak - pd.Timedelta(days=6), ak, (), 0, 8000)
+        if pts.empty:
+            st.info("Tidak ada hotspot pada 7 hari terakhir.")
         else:
-            st.info("Berkas hotspot belum diunduh.")
+            show(peta(pts, "Titik", 400))
+            note(f"{fmt(tot)} deteksi satelit pada 7 hari hingga {ak:%d-%m-%Y}. Titik ungu adalah Kubu Raya.")
 
     with side:
         # Laporan PM2.5 (garis halus + titik terakhir)
@@ -506,7 +498,7 @@ if page == "Kualitas udara":
         f.add_annotation(x=x60[T].iloc[-1], y=ma.iloc[-1], text=f"{fmt(ma.iloc[-1], 1)} µg/m³", showarrow=False,
                          yshift=26, xshift=-30, bgcolor="#2a2d45", bordercolor="#3a3e5c", borderpad=6,
                          font=dict(color="#eef0f7", size=11))
-        f.update_layout(title=judul("PM2.5, rata-rata 7 hari"), yaxis=dict(title=""))
+        f.update_layout(title=judul("PM2.5, rata-rata 7 hari"), yaxis=dict(title="µg/m³"), xaxis=dict(title="Tanggal"))
         show(style(f, 280, legend=False, unified=False))
 
         # Donut sebaran kategori 90 hari
@@ -540,11 +532,10 @@ if page == "Kualitas udara":
 elif page == "Tren dan analisis":
     head("Tren dan analisis", "Telusuri PM2.5 dari waktu ke waktu dan faktor yang bergerak bersamanya.")
     tmin, tmax = df[T].min().date(), df[T].max().date()
-    f1, f2, f3 = st.columns([1.4, 1, 1])
-    rg = f1.date_input("Rentang tanggal", value=(tmin, tmax), min_value=tmin, max_value=tmax)
+    rg = st.sidebar.date_input("Rentang tanggal", value=(tmin, tmax), min_value=tmin, max_value=tmax)
     s, e = rg if isinstance(rg, tuple) and len(rg) == 2 else (tmin, tmax)
-    ambang = f2.selectbox("Ambang hari tercemar (µg/m³)", [15, 55, 150], index=1)
-    jend = f3.slider("Rata-rata bergerak (hari)", 1, 30, 7)
+    ambang = st.sidebar.selectbox("Ambang hari tercemar (µg/m³)", [15, 55, 150], index=1)
+    jend = st.sidebar.slider("Rata-rata bergerak (hari)", 1, 30, 7)
     d = df[(df[T].dt.date >= s) & (df[T].dt.date <= e)].copy()
     if d.empty:
         st.warning("Tidak ada data pada rentang ini.")
@@ -553,11 +544,10 @@ elif page == "Tren dan analisis":
     d["tahun"], d["bln"] = d[T].dt.year, d[T].dt.month
     pk = d.loc[d[PM].idxmax()]
     k = st.columns(4)
-    k[0].markdown(tile("PM2.5 rata-rata", fmt(d[PM].mean(), 1), "µg/m³"), unsafe_allow_html=True)
-    k[1].markdown(tile("Puncak", fmt(pk[PM], 0), f"µg/m³ pada {pk[T]:%d-%m-%Y}"), unsafe_allow_html=True)
-    k[2].markdown(tile(f"Hari ≥ {ambang}", int((d[PM] >= ambang).sum()), f"dari {len(d)}"), unsafe_allow_html=True)
-    if K["hot"]:
-        k[3].markdown(tile("Total hotspot sekitar", fmt(d[K["hot"]].sum())), unsafe_allow_html=True)
+    metric(k[0], "PM2.5 rata-rata", fmt(d[PM].mean(), 1), "µg/m³")
+    metric(k[1], f"Puncak ({pk[T]:%d-%m-%Y})", fmt(pk[PM], 0), "µg/m³")
+    metric(k[2], f"Hari ≥ {ambang} µg/m³", int((d[PM] >= ambang).sum()), "hari")
+    metric(k[3], "Total hotspot sekitar", fmt(d[K["hot"]].sum()))
     st.markdown("")
 
     t1, t2, t3 = st.tabs(["Tren harian", "Pola musiman", "Pendorong"])
@@ -573,18 +563,21 @@ elif page == "Tren dan analisis":
                                      line=dict(color="rgba(255,107,87,.6)", width=1), fillcolor="rgba(255,107,87,.15)"))
         fig.add_trace(go.Scatter(x=d[T], y=d[PM], name="PM2.5 harian", line=dict(color="#6b7194", width=1)))
         fig.add_trace(go.Scatter(x=d[T], y=d["ma"], name=f"Rata-rata {jend} hari", line=dict(color="#aab0ff", width=2.6)))
-        fig.update_layout(yaxis=dict(title="µg/m³", range=[0, ymax]),
-                          yaxis2=dict(overlaying="y", side="right", showgrid=False),
+        fig.update_layout(title=judul("PM2.5 harian dan hotspot sekitar"), yaxis=dict(title="µg/m³", range=[0, ymax]),
+                          yaxis2=dict(title="hotspot", overlaying="y", side="right", showgrid=False),
                           xaxis=dict(rangeslider=dict(visible=True, thickness=0.05)))
         show(style(fig, 450))
         note("Pita warna latar mengikuti kategori AQI US untuk PM2.5. Nilai PM2.5 berasal dari model CAMS, bukan sensor lokal.")
+        n_atas = int((d[PM] >= ambang).sum())
+        insight(f"{n_atas} dari {len(d)} hari ({fmt(n_atas / len(d) * 100, 1)}%) mencapai {ambang} µg/m³ atau lebih. "
+                f"Puncaknya {fmt(pk[PM], 0)} µg/m³ pada {pk[T]:%d-%m-%Y}.")
     with t2:
         pv = d.pivot_table(index="tahun", columns="bln", values=PM, aggfunc="mean").reindex(columns=range(1, 13))
         h = go.Figure(go.Heatmap(z=pv.values, x=BULAN, y=[str(i) for i in pv.index], xgap=4, ygap=4,
                                  colorscale=[[0, "#a8e05f"], [0.25, "#fdd64b"], [0.5, "#ff9b57"], [0.75, "#fe6a69"], [1, "#a97abc"]],
                                  texttemplate="%{z:.0f}", textfont=dict(color="#16191f"),
                                  colorbar=dict(title="µg/m³", thickness=8)))
-        h.update_layout(yaxis=dict(autorange="reversed"), title=judul("PM2.5 rata-rata per bulan"))
+        h.update_layout(yaxis=dict(autorange="reversed", title="Tahun"), xaxis=dict(title="Bulan"), title=judul("PM2.5 rata-rata per bulan"))
         show(style(h, 300, legend=False, unified=False))
         st.markdown("")
         d["kat"] = d["aqi"].apply(lambda v: kat(v)[1])
@@ -594,6 +587,10 @@ elif page == "Tren dan analisis":
                    labels={"y": "", "hari": "jumlah hari", "kat": ""})
         b.update_layout(barmode="stack", yaxis=dict(autorange="reversed"), title=judul("Hari per kategori"))
         show(style(b, 300, unified=False))
+        per_bulan = d.groupby("bln")[PM].mean()
+        insight(f"Secara rata-rata, bulan paling tercemar pada rentang ini adalah {BULAN[per_bulan.idxmax() - 1]} "
+                f"({fmt(per_bulan.max(), 1)} µg/m³) dan paling bersih {BULAN[per_bulan.idxmin() - 1]} "
+                f"({fmt(per_bulan.min(), 1)} µg/m³).")
     with t3:
         var = {"Hotspot": K["hot"], "FRP": K["frp"], "Curah hujan": K["hujan"], "Kelembapan": K["rh"],
                "Angin": K["angin"], "Suhu": K["suhu"]}
@@ -601,8 +598,8 @@ elif page == "Tren dan analisis":
         l, r = st.columns(2, gap="large")
         with l:
             if K["hot"]:
-                mx = st.slider("Jeda maksimum (hari)", 3, 14, 7)
-                lag = pd.DataFrame([(i, df[K["hot"]].shift(i).corr(df[PM], method="spearman")) for i in range(mx + 1)],
+                mx = st.sidebar.slider("Jeda maksimum (hari)", 3, 14, 7)
+                lag = pd.DataFrame([(i, korelasi(df[K["hot"]].shift(i), df[PM])) for i in range(mx + 1)],
                                    columns=["jeda", "rho"])
                 bt = lag.loc[lag["rho"].idxmax()]
                 f = go.Figure(go.Bar(x=lag["jeda"], y=lag["rho"], text=lag["rho"].round(2), textposition="outside",
@@ -614,7 +611,7 @@ elif page == "Tren dan analisis":
                 note(f"Korelasi tertinggi pada jeda {int(bt['jeda'])} hari (ρ = {fmt(bt['rho'], 2)}).")
         with r:
             st.markdown('<div style="height:3.4rem"></div>', unsafe_allow_html=True)
-            rows = pd.DataFrame([(n, df[c].corr(df[PM], method="spearman")) for n, c in var.items()],
+            rows = pd.DataFrame([(n, korelasi(df[c], df[PM])) for n, c in var.items()],
                                 columns=["variabel", "rho"]).sort_values("rho")
             f = go.Figure(go.Bar(y=rows["variabel"], x=rows["rho"], orientation="h", text=rows["rho"].round(2),
                                  textposition="outside", marker_cornerradius=5,
@@ -625,43 +622,47 @@ elif page == "Tren dan analisis":
             note("Biru negatif, merah positif. Ini asosiasi, bukan sebab-akibat.")
         if var:
             st.markdown("")
-            sx = st.selectbox("Sebaran harian: variabel sumbu X", list(var))
+            sx = st.sidebar.selectbox("Sumbu X grafik sebaran", list(var))
             sc = px.scatter(d, x=var[sx], y=PM, color=d["tahun"].astype(str), opacity=0.7,
                             labels={var[sx]: sx, PM: "PM2.5 (µg/m³)", "color": ""})
+            sc.update_layout(title=judul(f"PM2.5 terhadap {sx}"))
             show(style(sc, 380, unified=False))
+        kering, basah = d[d[K["hujan"]] < 1][PM], d[d[K["hujan"]] >= 1][PM]
+        if len(kering) and len(basah):
+            insight(f"Pada hari kering (hujan < 1 mm) PM2.5 rata-rata {fmt(kering.mean(), 1)} µg/m³ ({len(kering)} hari), "
+                    f"sedangkan hari hujan {fmt(basah.mean(), 1)} µg/m³ ({len(basah)} hari). Ini asosiasi, bukan bukti sebab-akibat.")
 
 # --------------------------------------------------------------------------
 # Peta hotspot
 # --------------------------------------------------------------------------
 elif page == "Peta hotspot":
     head("Peta hotspot Kalimantan", "Deteksi titik panas satelit (MODIS dan VIIRS) per bulan, dari berkas parquet via DuckDB.")
-    if not F_HOTSPOT.exists():
-        st.info("Berkas hotspot_kalimantan.parquet belum diunduh.")
-        st.stop()
-    meta, hb = hotspot_meta(), hotspot_bulanan()
+    hb = hotspot_bulanan()
     tot = hb.groupby("bulan")["n"].sum()
     rekor = tot.idxmax()
-    pisah = st.checkbox("Pisahkan menurut sensor")
+    pisah = st.sidebar.checkbox("Pisahkan menurut sensor")
     if pisah:
         f = px.bar(hb, x="bulan", y="n", color="sensor", labels={"n": "deteksi", "bulan": "", "sensor": ""})
     else:
         f = go.Figure(go.Bar(x=tot.index, y=tot.values, marker_cornerradius=4,
                              marker_color=[BRAND if x == rekor else "#3a3e5c" for x in tot.index]))
         f.update_layout(yaxis=dict(title="deteksi"))
-    f.update_layout(title=judul("Deteksi per bulan"))
+    f.update_layout(title=judul("Deteksi per bulan"), xaxis=dict(title="Bulan"), yaxis=dict(title="deteksi"))
     show(style(f, 320, legend=pisah, unified=pisah))
     note(f"Bulan tertinggi: {BULAN[rekor.month - 1]} {rekor.year} dengan {fmt(tot.max())} deteksi. "
          "Beberapa satelit dan produk NRT/SP dijumlahkan, jadi satu kebakaran bisa tercatat lebih dari sekali.")
+    insight(f"{BULAN[rekor.month - 1]} {rekor.year} sendiri menyumbang {fmt(tot.max() / tot.sum() * 100, 1)}% "
+            f"dari {fmt(tot.sum())} deteksi pada seluruh periode.")
     st.markdown("")
-    sens = sorted(hb["sensor"].unique().tolist())
+    sens = sorted(hb["sensor"].dropna().unique().tolist())
     opsi = sorted(tot.index)
-    g = st.columns([1.1, 1.8, 1.2, 1, 1])
-    bp = g[0].selectbox("Bulan", opsi, index=opsi.index(rekor), format_func=lambda x: f"{BULAN[x.month - 1]} {x.year}")
-    sp = g[1].multiselect("Sensor", sens, default=([s for s in sens if "SNPP" in s][:1] or sens[:1]))
-    fm = g[2].slider("FRP minimum (MW)", 0, 100, 0) if meta["frp"] else 0
-    mb = g[3].selectbox("Maks. titik", [5000, 10000, 25000, 50000], index=2)
-    mode = g[4].radio("Tampilan", ["Kepadatan", "Titik"])
-    pts, total = hotspot_titik(str(bp.date()), str((bp + pd.offsets.MonthEnd(0)).date()), tuple(sp), fm, mb)
+    sb = st.sidebar
+    bp = sb.selectbox("Bulan", opsi, index=opsi.index(rekor), format_func=lambda x: f"{BULAN[x.month - 1]} {x.year}")
+    sp = sb.multiselect("Sensor (kosong = semua)", sens, default=([x for x in sens if "SNPP" in x][:1] or sens[:1]))
+    fm = sb.slider("FRP minimum (MW)", 0, 100, 0)
+    mb = sb.selectbox("Maks. titik", [5000, 10000, 25000, 50000], index=2)
+    mode = sb.selectbox("Tampilan peta", ["Kepadatan", "Titik"])
+    pts, total = hotspot_titik(bp.date(), (bp + pd.offsets.MonthEnd(0)).date(), tuple(sp), fm, mb)
     if pts.empty:
         st.warning("Tidak ada titik untuk kombinasi ini.")
     else:
@@ -673,10 +674,7 @@ elif page == "Peta hotspot":
 # --------------------------------------------------------------------------
 elif page == "Stasiun pemantau":
     head("Stasiun pemantau PM2.5", "Observasi per jam dari stasiun di Kalimantan.")
-    if not F_PM25.exists():
-        st.info("Berkas pm25_observasi_kalimantan.parquet belum diunduh.")
-        st.stop()
-    obs = load_any(F_PM25)
+    obs = load_any("pm25")
     v_pm, v_jam = pick(obs.columns, "pm25"), pick(obs.columns, "jam")
     v_tgl = pick(obs.columns, "tanggal", "date")
     sisa = [c for c in obs.columns if c not in (v_pm, v_jam, v_tgl)]
@@ -690,7 +688,7 @@ elif page == "Stasiun pemantau":
     st.caption(f"Tanggal observasi: {obs[v_tgl].iloc[0] if v_tgl else 'satu hari'}, {len(rg)} stasiun")
     l, r = st.columns([1, 1.3], gap="large")
     with l:
-        n = st.slider("Jumlah stasiun teratas", 5, max(5, min(30, len(rg))), min(10, len(rg)))
+        n = st.sidebar.slider("Jumlah stasiun teratas", 5, max(5, min(30, len(rg))), min(10, len(rg)))
         top = rg.head(n).iloc[::-1]
         f = go.Figure(go.Bar(y=top[v_stn], x=top["maks"], orientation="h", text=top["maks"].round(0),
                              textposition="outside", marker_cornerradius=5,
@@ -698,11 +696,16 @@ elif page == "Stasiun pemantau":
         f.update_layout(xaxis=dict(title="PM2.5 maksimum (µg/m³)"), title=judul("Peringkat stasiun"))
         show(style(f, 430, legend=False, unified=False))
     with r:
-        pilih = st.multiselect("Bandingkan stasiun", rg[v_stn].tolist(), default=rg[v_stn].head(3).tolist())
+        pilih = st.sidebar.multiselect("Bandingkan stasiun", rg[v_stn].tolist(), default=rg[v_stn].head(3).tolist())
         if v_jam and pilih:
             sub = obs[obs[v_stn].isin(pilih)].sort_values(v_jam)
             f = px.line(sub, x=v_jam, y=v_pm, color=v_stn, labels={v_jam: "jam", v_pm: "µg/m³", v_stn: ""})
+            f.update_layout(title=judul("PM2.5 per jam"))
             show(style(f, 400))
+        elif not pilih:
+            st.warning("Pilih minimal satu stasiun di sidebar.")
+    insight(f"Nilai tertinggi tercatat di {rg.iloc[0][v_stn]}: {fmt(rg.iloc[0]['maks'], 0)} µg/m³. "
+            f"Median nilai maksimum antar {len(rg)} stasiun adalah {fmt(rg['maks'].median(), 0)} µg/m³. Periode observasi sangat pendek.")
     st.markdown("")
     table(rg.rename(columns={v_stn: "stasiun", "rata": "rata-rata", "maks": "maksimum"}).round(1), height=280)
 
@@ -721,48 +724,39 @@ elif page == "Cuaca":
                 show(style(f, 240, legend=False))
                 st.markdown("")
     with t2:
-        explorer(FILES["Cuaca Kubu Raya"], "Cuaca Kubu Raya", "w")
+        st.sidebar.markdown("**Cuaca historis**")
+        explorer("cuaca", "Cuaca Kubu Raya", "w")
     with t3:
-        explorer(FILES["Prakiraan cuaca Kalimantan"], "Prakiraan cuaca", "p")
+        st.sidebar.markdown("**Prakiraan**")
+        explorer("prakiraan", "Prakiraan cuaca", "p")
 
 # --------------------------------------------------------------------------
 # Data CAMS
 # --------------------------------------------------------------------------
 elif page == "Data CAMS":
     head("Data CAMS Kubu Raya", "Keluaran model komposisi atmosfer Copernicus (CAMS) di lokasi studi.")
-    explorer(FILES["CAMS Kubu Raya"], "CAMS Kubu Raya", "c")
+    explorer("cams", "CAMS Kubu Raya", "c")
 
 # --------------------------------------------------------------------------
 # Semua data
 # --------------------------------------------------------------------------
 elif page == "Semua data":
     head("Semua data", "Pilih satu berkas untuk melihat skema, isi, dan mengunduh cuplikannya.")
-    info = []
-    for n, p in FILES.items():
-        if p.exists():
-            rows = duckdb.sql(f"SELECT COUNT(*) FROM read_parquet('{p.as_posix()}')").fetchall()[0][0]
-            ncol = len(duckdb.sql(f"DESCRIBE SELECT * FROM read_parquet('{p.as_posix()}')").df())
-            info.append((n, p.name, rows, ncol, round(p.stat().st_size / 1e6, 2)))
-        else:
-            info.append((n, p.name, None, None, None))
-    table(pd.DataFrame(info, columns=["Dataset", "Berkas", "Baris", "Kolom", "Ukuran (MB)"]))
+    info = info_berkas()
+    table(pd.DataFrame(info, columns=["Dataset", "Baris", "Kolom"]))
     st.markdown("")
-    pilih = st.selectbox("Dataset", [i[0] for i in info if i[2] is not None])
-    p = FILES[pilih]
-    q = f"read_parquet('{p.as_posix()}')"
-    sk = duckdb.sql(f"DESCRIBE SELECT * FROM {q}").df()[["column_name", "column_type"]]
-    sk.columns = ["kolom", "tipe"]
+    pilih = st.sidebar.selectbox("Dataset", list(FILES))
+    n = st.sidebar.select_slider("Jumlah baris ditampilkan", [100, 500, 1000, 5000], value=500)
+    sk, prev = skema_dan_cuplikan(FILES[pilih], n)
     l, r = st.columns([1, 2.4], gap="large")
     with l:
         st.markdown("**Skema**")
         table(sk, height=380)
     with r:
-        n = st.select_slider("Jumlah baris ditampilkan", [100, 500, 1000, 5000], value=500)
-        prev = duckdb.sql(f"SELECT * FROM {q} LIMIT {n}").df()
         st.markdown("**Isi**")
         table(prev, height=380)
         st.download_button(f"Unduh {n} baris (CSV)", prev.to_csv(index=False).encode("utf-8"),
-                           file_name=f"{p.stem}_{n}.csv", mime="text/csv")
+                           file_name=f"{FILES[pilih]}_{n}.csv", mime="text/csv")
 
 # --------------------------------------------------------------------------
 # Tentang
@@ -776,7 +770,7 @@ else:
         Korelasi Spearman menunjukkan asosiasi, bukan sebab-akibat.</div></div>""")
     st.markdown("")
     html("""<div class="card"><h4>Sumber data</h4><div style="line-height:1.75;color:#c9cde0;font-size:.93rem">
-        NASA FIRMS, Open-Meteo (CAMS dan cuaca), observasi stasiun PM2.5. Dataset: Hugging Face myudak/pavana.<br>
+        NASA FIRMS, Open-Meteo (CAMS dan cuaca), observasi stasiun PM2.5. Dataset tim: Hugging Face SoftMottionn/karhutla-kalimantan, disalin dan diperiksa dari myudak/pavana.<br>
         Tugas 2 Analisis Big Data.</div></div>""")
     st.markdown("")
     with st.expander("Kolom yang terdeteksi pada data harian"):

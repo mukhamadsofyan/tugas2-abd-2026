@@ -206,6 +206,63 @@ def dataset_harian_kubu_raya(con, radius_deg: float = 1.0, hanya_hari_penuh: boo
     """, [radius_deg] * 4)
 
 
+# ---------------------------------------------------------------- akses data untuk dashboard
+
+TABEL = {
+    "harian": _src("harian_kubu_raya.parquet"),
+    "cams": CAMS,
+    "cuaca": WEATHER,
+    "hotspot": HOTSPOT,
+    "pm25": PM25_OBS,
+    "prakiraan": PRAKIRAAN,
+}
+
+
+def koneksi() -> duckdb.DuckDBPyConnection:
+    con = duckdb.connect()
+    con.sql("SET TimeZone = 'UTC'")
+    return con
+
+
+def baca_tabel(con, nama: str, limit: int | None = None) -> pl.DataFrame:
+    """Isi salah satu tabel di TABEL (nama di luar daftar ditolak)."""
+    if limit is None:
+        return _sql(con, f"SELECT * FROM {TABEL[nama]}")
+    return _sql(con, f"SELECT * FROM {TABEL[nama]} LIMIT ?", [limit])
+
+
+def jumlah_baris(con, nama: str) -> int:
+    return con.sql(f"SELECT COUNT(*) FROM {TABEL[nama]}").fetchall()[0][0]
+
+
+def skema(con, nama: str) -> pl.DataFrame:
+    return _sql(con, f"SELECT column_name AS kolom, column_type AS tipe FROM (DESCRIBE SELECT * FROM {TABEL[nama]})")
+
+
+def hotspot_bulanan_sensor(con) -> pl.DataFrame:
+    return _sql(con, f"""
+        SELECT date_trunc('month', CAST(acquired_at AT TIME ZONE '{TZ}' AS DATE)) AS bulan,
+               source_sensor AS sensor, COUNT(*) AS n
+        FROM {HOTSPOT}
+        GROUP BY 1, 2 ORDER BY 1, 2
+    """)
+
+
+def hotspot_titik(con, awal, akhir, sensors=(), frp_min: float = 0, batas: int = 8000):
+    """Titik hotspot pada rentang tanggal. Mengembalikan (sampel acak maks. `batas` baris, total)."""
+    where = [f"CAST(acquired_at AT TIME ZONE '{TZ}' AS DATE) BETWEEN ? AND ?"]
+    params = [awal, akhir]
+    if sensors:
+        where.append("list_contains(?, source_sensor)")
+        params.append(list(sensors))
+    if frp_min > 0:
+        where.append("COALESCE(frp_mw, 0) >= ?")
+        params.append(float(frp_min))
+    sql = f"SELECT lat, lon, frp_mw AS frp FROM {HOTSPOT} WHERE {' AND '.join(where)}"
+    total = _sql(con, f"SELECT COUNT(*) AS n FROM ({sql})", params)["n"][0]
+    return _sql(con, f"{sql} ORDER BY random() LIMIT ?", params + [int(batas)]), total
+
+
 # ---------------------------------------------------------------- Polars
 
 def moving_average(df: pl.DataFrame, kolom: str, window: int = 7, urut: str = "tanggal") -> pl.DataFrame:
