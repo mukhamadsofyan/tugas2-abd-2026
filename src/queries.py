@@ -1,10 +1,10 @@
-from pathlib import Path
+import os
 
 import duckdb
 import polars as pl
 
-# Path dihitung dari lokasi file ini, jadi tidak bergantung pada folder tempat python dijalankan.
-DATA_DIR = (Path(__file__).resolve().parent.parent / "data").as_posix()
+# Data dibaca dari HuggingFace Datasets. Untuk uji lokal, set environment variable DATA_DIR=data
+DATA_DIR = os.getenv("DATA_DIR", "hf://datasets/SoftMottionn/karhutla-kalimantan")
 
 
 def _src(nama_file: str) -> str:
@@ -42,8 +42,9 @@ else:
     HOTSPOT = HOTSPOT_RAW
 
 
-def _sql(con: duckdb.DuckDBPyConnection, sql: str) -> pl.DataFrame:
-    return con.sql(sql).pl()
+def _sql(con: duckdb.DuckDBPyConnection, sql: str, params: list | None = None) -> pl.DataFrame:
+    """Jalankan kueri. Nilai dari pengguna dikirim lewat params (tanda ?), bukan disisipkan ke teks SQL."""
+    return con.sql(sql, params=params).pl()
 
 
 # ---------------------------------------------------------------- utilitas
@@ -80,20 +81,20 @@ def hotspot_harian(con, confidence=None, sertakan_null: bool = False) -> pl.Data
     confidence: list confidence_class, mis. ['h', 'n']. None = semua baris (termasuk NULL).
     sertakan_null: kalau confidence diberikan, True = baris confidence NULL ikut dihitung.
     """
-    filt = ""
+    filt, params = "", None
     if confidence:
-        daftar = ",".join(repr(c) for c in confidence)
-        kondisi = f"confidence_class IN ({daftar})"
+        kondisi = "list_contains(?, confidence_class)"
         if sertakan_null:
             kondisi += " OR confidence_class IS NULL"
         filt = f"WHERE {kondisi}"
+        params = [list(confidence)]
     return _sql(con, f"""
         SELECT CAST(acquired_at AT TIME ZONE '{TZ}' AS DATE) AS tanggal,
                COUNT(*) AS n_hotspot,
                ROUND(SUM(frp_mw), 2) AS total_frp_mw
         FROM {HOTSPOT} {filt}
         GROUP BY 1 ORDER BY 1
-    """)
+    """, params)
 
 
 def hotspot_bulanan(con) -> pl.DataFrame:
@@ -109,15 +110,15 @@ def hotspot_bulanan(con) -> pl.DataFrame:
 def hotspot_per_grid(con, res: float = 0.5, top_n: int = 20) -> pl.DataFrame:
     """Pengganti 'per wilayah': grid res x res derajat (0.5 derajat sekitar 55 km)."""
     return _sql(con, f"""
-        SELECT FLOOR(lat / {res}) * {res} AS lat_grid,
-               FLOOR(lon / {res}) * {res} AS lon_grid,
+        SELECT FLOOR(lat / ?) * ? AS lat_grid,
+               FLOOR(lon / ?) * ? AS lon_grid,
                COUNT(*) AS n_hotspot,
                ROUND(AVG(frp_mw), 2) AS rata_frp
         FROM {HOTSPOT}
         GROUP BY 1, 2
         ORDER BY n_hotspot DESC
-        LIMIT {top_n}
-    """)
+        LIMIT ?
+    """, [res, res, res, res, top_n])
 
 
 # ---------------------------------------------------------------- PM2.5 observasi
@@ -173,8 +174,8 @@ def dataset_harian_kubu_raya(con, radius_deg: float = 1.0, hanya_hari_penuh: boo
                    COUNT(*) AS n_hotspot_sekitar,
                    SUM(h.frp_mw) AS frp_sekitar
             FROM {HOTSPOT} h, pusat p
-            WHERE h.lat BETWEEN p.lat0 - {radius_deg} AND p.lat0 + {radius_deg}
-              AND h.lon BETWEEN p.lon0 - {radius_deg} AND p.lon0 + {radius_deg}
+            WHERE h.lat BETWEEN p.lat0 - ? AND p.lat0 + ?
+              AND h.lon BETWEEN p.lon0 - ? AND p.lon0 + ?
             GROUP BY 1
         ),
         cw AS (
@@ -202,7 +203,7 @@ def dataset_harian_kubu_raya(con, radius_deg: float = 1.0, hanya_hari_penuh: boo
         FROM cw
         LEFT JOIN hs USING (tanggal)
         ORDER BY cw.tanggal
-    """)
+    """, [radius_deg] * 4)
 
 
 # ---------------------------------------------------------------- Polars
@@ -240,7 +241,7 @@ if __name__ == "__main__":
     print(dup)
 
     # Total dihitung langsung dari sumber yang dipakai, bukan angka yang ditulis manual.
-    total = con.sql(f"SELECT COUNT(*) FROM {HOTSPOT}").fetchone()[0]
+    total = con.sql(f"SELECT COUNT(*) FROM {HOTSPOT}").fetchall()[0][0]
     print("total hotspot dipakai:", total)
     if DEDUP:
         assert total == dup["unik_lat_lon_waktu"][0], "hasil dedup tidak sama dengan unik_lat_lon_waktu"
@@ -254,11 +255,11 @@ if __name__ == "__main__":
     # 4. filter confidence + NULL harus menjumlah ke total
     tanpa_null = hotspot_harian(con, ["l", "n", "h"])["n_hotspot"].sum()
     dengan_null = hotspot_harian(con, ["l", "n", "h"], sertakan_null=True)["n_hotspot"].sum()
-    n_null = con.sql(f"SELECT COUNT(*) FROM {HOTSPOT} WHERE confidence_class IS NULL").fetchone()[0]
+    n_null = con.sql(f"SELECT COUNT(*) FROM {HOTSPOT} WHERE confidence_class IS NULL").fetchall()[0][0]
     assert tanpa_null + n_null == total and dengan_null == total, "filter confidence tidak konsisten"
 
     # 5. join cuaca+CAMS: jumlah hari = jumlah jam / 24 (hanya valid untuk TZ=UTC)
-    n_jam_join = con.sql(f"SELECT COUNT(*) FROM {WEATHER} w JOIN {CAMS} c USING (valid_at)").fetchone()[0]
+    n_jam_join = con.sql(f"SELECT COUNT(*) FROM {WEATHER} w JOIN {CAMS} c USING (valid_at)").fetchall()[0][0]
     cc = cuaca_cams_harian(con)
     print("jam join:", n_jam_join, "| hari penuh:", cc.height)
     if TZ == "UTC":
