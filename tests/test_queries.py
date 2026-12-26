@@ -1,4 +1,3 @@
-"""Test query engine memakai data kecil buatan, jadi tidak perlu internet atau file asli."""
 import sys
 from datetime import date
 from pathlib import Path

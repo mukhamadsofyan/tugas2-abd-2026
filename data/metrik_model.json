@@ -1,0 +1,17 @@
+{
+  "model": "Random Forest",
+  "uji": {
+    "RMSE": 21.789,
+    "MAE": 11.779,
+    "R2": 0.716
+  },
+  "persistence": {
+    "RMSE": 21.764,
+    "MAE": 12.003,
+    "R2": 0.717
+  },
+  "n_latih": 808,
+  "n_uji": 203,
+  "awal_uji": "2026-03-26",
+  "akhir_uji": "2026-10-14"
+}

@@ -9,6 +9,35 @@ from src import queries as q
 st.set_page_config(page_title="PAVANA | Kualitas Udara Kubu Raya", layout="wide",
                    initial_sidebar_state="expanded")
 
+# --------------------------------------------------------------------------
+# Tema terang / gelap
+# --------------------------------------------------------------------------
+TEMA = {
+    True: dict(  # gelap
+        base="dark", bg="#0e1b1e", top="#24393a", side="#0a1517", card="#15272a", line="#27403f",
+        ink="#eef3ee", soft="#93aaa6", brand="#f2a65a", grid="#223a3b", muted="#3f5a59",
+        raw="#5f7c79", strong="#eef3ee", avg="#ffd29c"),
+    False: dict(  # terang
+        base="light", bg="#f3f7f5", top="#d3e6e2", side="#e7efec", card="#ffffff", line="#cbdcd7",
+        ink="#122a2c", soft="#4f6b69", brand="#a9540f", grid="#dde9e5", muted="#b4c9c4",
+        raw="#98ada9", strong="#1d4547", avg="#a9540f"),
+}
+st.session_state.setdefault("gelap", True)
+st.session_state.setdefault("buka", False)
+if "menu" in st.session_state:  # jaga halaman aktif saat script diulang
+    st.session_state["menu"] = st.session_state["menu"]
+P = TEMA[st.session_state["gelap"]]
+
+# Komponen bawaan (tabel, dropdown, kalender) mengikuti konfigurasi tema Streamlit
+OPSI = {"theme.base": P["base"], "theme.primaryColor": P["brand"], "theme.backgroundColor": P["bg"],
+        "theme.secondaryBackgroundColor": P["card"], "theme.textColor": P["ink"]}
+if any(st.get_option(k) != v for k, v in OPSI.items()):
+    for k, v in OPSI.items():
+        st._config.set_option(k, v)
+    st.rerun()
+
+INK, SOFT, LINE, BRAND, GRID = P["ink"], P["soft"], P["line"], P["brand"], P["grid"]
+
 REPO_HF = "SoftMottionn/karhutla-kalimantan"
 FILES = {
     "Harian Kubu Raya": "harian",
@@ -19,15 +48,12 @@ FILES = {
     "Prakiraan cuaca Kalimantan": "prakiraan",
 }
 
-# Palet: biru-ungu keabuan seperti referensi dashboard gelap, warna AQI tetap standar
-INK, SOFT, LINE, BRAND = "#eef0f7", "#959bb5", "#2b2e44", "#7c83e6"
-GRID = "#262940"
 # (batas atas AQI, nama, warna latar, warna teks, anjuran)
 KAT = [
     (50, "Baik", "#a8e05f", "#16191f", "Udara bersih. Aman untuk semua aktivitas di luar ruangan."),
     (100, "Sedang", "#fdd64b", "#16191f", "Kelompok yang sangat sensitif sebaiknya mengurangi aktivitas berat di luar."),
     (150, "Tidak sehat bagi kelompok sensitif", "#ff9b57", "#16191f", "Anak, lansia, dan penderita gangguan napas perlu membatasi waktu di luar ruangan."),
-    (200, "Tidak sehat", "#fe6a69", "#ffffff", "Gunakan masker N95 di luar ruangan, tutup jendela, dan kurangi olahraga di luar."),
+    (200, "Tidak sehat", "#fe6a69", "#16191f", "Gunakan masker N95 di luar ruangan, tutup jendela, dan kurangi olahraga di luar."),
     (300, "Sangat tidak sehat", "#a97abc", "#ffffff", "Tetap di dalam ruangan, gunakan pembersih udara, dan hindari aktivitas di luar."),
     (999, "Berbahaya", "#a06a7b", "#ffffff", "Darurat kesehatan. Semua orang sebaiknya tidak keluar rumah dan memakai N95 bila terpaksa."),
 ]
@@ -38,148 +64,71 @@ BULAN = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "
 MENU = ["Kualitas udara", "Tren dan analisis", "Peta hotspot", "Stasiun pemantau", "Cuaca",
         "Data CAMS", "Semua data", "Tentang"]
 
-# Ikon garis untuk menu samping (dipakai sebagai mask CSS)
-IKON = [
-    "M3 8h11a3 3 0 1 0-3-3M3 12h16a3 3 0 1 1-3 3M3 16h8",
-    "M3 17l6-6 4 4 8-8M15 7h6v6",
-    "M12 21s7-6.2 7-11a7 7 0 1 0-14 0c0 4.8 7 11 7 11zM12 10m-2.5 0a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0",
-    "M3 12h4l3-8 4 16 3-8h4",
-    "M7 18a4 4 0 0 1 0-8 5 5 0 0 1 9.6-1A4.5 4.5 0 0 1 17 18z",
-    "M12 3l9 5-9 5-9-5 9-5zM3 13l9 5 9-5",
-    "M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3",
-    "M12 12m-9 0a9 9 0 1 0 18 0a9 9 0 1 0-18 0M12 11v5M12 8h.01",
-]
+# Ikon Material per menu, urutannya sama dengan MENU
+IKON = ["air", "monitoring", "map", "sensors", "partly_cloudy_day", "layers", "database", "info"]
 
 
-def _ikon_css():
-    out = []
-    for i, d in enumerate(IKON, 1):
-        svg = ("%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' "
-               "stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='" + d + "'/%3E%3C/svg%3E")
-        out.append(f'section[data-testid="stSidebar"] div[role="radiogroup"] label:nth-of-type({i}) {{--ic:url("data:image/svg+xml,{svg}");}}')
-    return "\n".join(out)
-
+VARS = ":root {" + "".join(f"--{k}:{v};" for k, v in P.items() if k != "base") + "}"
 
 CSS = """
-<style>
-@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
-html, body, [class*="css"], .stMarkdown, label, button, input {font-family:'Plus Jakarta Sans', sans-serif !important;}
-#MainMenu, footer {visibility:hidden;}
-header[data-testid="stHeader"] {background:transparent;}
-.stApp {background:radial-gradient(1100px 600px at 80% -10%, #23264a 0%, rgba(20,21,29,0) 60%), #14151d; color:#eef0f7;}
-.block-container {padding-top:2rem; padding-bottom:3rem; max-width:1500px;}
-
-/* ---------- Sidebar ---------- */
-section[data-testid="stSidebar"] {background:#191b27; border-right:1px solid #262940;}
-section[data-testid="stSidebar"] > div {padding-top:.6rem;}
-.logo {display:flex; align-items:center; gap:.65rem; margin:.4rem 0 2rem .3rem;}
-.logo .mk {width:34px; height:34px; border-radius:11px; background:linear-gradient(135deg,#8b92f0,#4f56c4);
-  display:grid; place-items:center; box-shadow:0 6px 18px rgba(98,106,220,.35);}
-.logo .mk svg {width:19px; height:19px; stroke:#fff; fill:none; stroke-width:2.2; stroke-linecap:round;}
-.logo .t {font-weight:800; font-size:1.2rem; letter-spacing:.01em; line-height:1;}
-.logo .s {font-size:.7rem; color:#959bb5; margin-top:.2rem; line-height:1.25;}
-section[data-testid="stSidebar"] div[role="radiogroup"] {gap:.35rem;}
-section[data-testid="stSidebar"] div[role="radiogroup"] label {
-  display:flex; align-items:center; gap:.8rem; width:100%; padding:.72rem 1rem; border-radius:14px;
-  color:#959bb5; cursor:pointer; transition:background .15s, color .15s;}
-section[data-testid="stSidebar"] div[role="radiogroup"] label > div:first-child {display:none;}
-section[data-testid="stSidebar"] div[role="radiogroup"] label::before {
-  content:""; width:19px; height:19px; flex:none; background:currentColor;
-  -webkit-mask:var(--ic) center/contain no-repeat; mask:var(--ic) center/contain no-repeat;}
-section[data-testid="stSidebar"] div[role="radiogroup"] label p {font-size:.92rem; font-weight:500; margin:0;}
-section[data-testid="stSidebar"] div[role="radiogroup"] label:hover {background:#222539; color:#eef0f7;}
-section[data-testid="stSidebar"] div[role="radiogroup"] label:has(input:checked) {
-  background:linear-gradient(135deg,#7279de,#5a61c6); color:#fff;
-  box-shadow:0 8px 22px rgba(90,97,198,.35);}
-section[data-testid="stSidebar"] div[role="radiogroup"] label:has(input:checked) p {font-weight:700;}
-.sidecard {margin-top:2rem; background:#20233a; border:1px solid #2b2e44; border-radius:18px; padding:1rem;}
-.sidecard .a {font-size:.74rem; color:#959bb5;}
-.sidecard .b {font-size:1.02rem; font-weight:700; margin:.15rem 0 .6rem 0;}
-.sidecard .c {font-size:.74rem; color:#959bb5; line-height:1.5;}
-.dot {display:inline-block; width:8px; height:8px; border-radius:50%; background:#a8e05f; margin-right:.4rem;
-  box-shadow:0 0 0 4px rgba(168,224,95,.15);}
-
-/* ---------- Konten ---------- */
-.top {display:flex; justify-content:space-between; align-items:flex-end; gap:1rem; margin-bottom:1.3rem; flex-wrap:wrap;}
-.ttl {font-size:2rem; font-weight:800; line-height:1.15; margin:0; color:#eef0f7; letter-spacing:-.01em;}
-.sub {font-size:.92rem; color:#959bb5; margin-top:.35rem; max-width:760px; line-height:1.55;}
-.chip {background:#1e2030; border:1px solid #2b2e44; color:#c9cde0; border-radius:12px; padding:.5rem .9rem;
-  font-size:.8rem; white-space:nowrap;}
-.card {background:#1e2030; border:1px solid #2b2e44; border-radius:20px; padding:1.2rem 1.3rem;}
-.card h4 {margin:0 0 .7rem 0; font-size:1rem; font-weight:700;}
-
-.hero {border-radius:22px; padding:1.5rem 1.6rem; position:relative; overflow:hidden;
-  box-shadow:0 14px 40px rgba(0,0,0,.35);}
-.hero .row {display:flex; align-items:center; gap:1.3rem;}
-.hero .aqi {background:rgba(255,255,255,.3); border-radius:16px; padding:.8rem 1.1rem; text-align:center; min-width:104px;}
-.hero .aqi .n {font-size:3rem; font-weight:800; line-height:1;}
-.hero .aqi .u {font-size:.72rem; opacity:.85; margin-top:.2rem;}
-.hero .nm {font-size:1.7rem; font-weight:800; line-height:1.15;}
-.hero .adv {margin-top:.4rem; font-size:.92rem; line-height:1.5; opacity:.92; max-width:520px;}
-.hero svg.mask {position:absolute; right:1.4rem; top:50%; transform:translateY(-50%); width:92px; height:92px;
-  fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; opacity:.5;}
-.hero .pl {display:flex; gap:2rem; border-top:1px solid rgba(255,255,255,.35); margin-top:1.2rem; padding-top:.85rem; font-size:.92rem;}
-
-.tile {background:#1e2030; border:1px solid #2b2e44; border-radius:16px; padding:.85rem 1rem;}
-.tile .l {font-size:.76rem; color:#959bb5;}
-.tile .v {font-size:1.4rem; font-weight:700; color:#eef0f7; margin-top:.1rem;}
-.tile .v small {font-size:.76rem; color:#959bb5; font-weight:500; margin-left:.25rem;}
-
-.legend {display:flex; flex-wrap:wrap; gap:.4rem 1rem; margin:.7rem 0 0 .2rem; font-size:.76rem; color:#959bb5;}
-.legend i {display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:.4rem;}
-.note {font-size:.8rem; color:#959bb5; line-height:1.55; max-width:900px; margin:.5rem 0 0 .2rem;}
-.sec {font-weight:700; font-size:1.02rem; margin:1.6rem 0 .7rem 0;}
-
-.row2 {display:flex; justify-content:space-between; align-items:center; padding:.55rem 0; font-size:.88rem;
-  border-bottom:1px solid #262940;}
-.row2:last-child {border-bottom:0;}
-.row2 span {color:#c9cde0;}
-.row2 span i {display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:.6rem;}
-.row2 b {font-weight:700;}
-.guide {background:#1e2030; border:1px solid #2b2e44; border-radius:14px; padding:.65rem .9rem; margin-bottom:.55rem;
-  border-left-width:6px;}
-.guide b {font-size:.86rem;}
-.guide span {display:block; font-size:.76rem; color:#959bb5; line-height:1.45; margin-top:.15rem;}
-
-div[data-testid="stPlotlyChart"] {background:#1e2030; border:1px solid #2b2e44; border-radius:20px; padding:.6rem;}
-div[data-testid="stDataFrame"] {border:1px solid #2b2e44; border-radius:14px; overflow:hidden;}
-button[data-baseweb="tab"] {font-weight:600;}
-div[data-testid="stExpander"] {border:1px solid #2b2e44; border-radius:14px; background:#1a1c2a;}
-</style>
-"""
-st.markdown(CSS + "<style>" + _ikon_css() + "</style>", unsafe_allow_html=True)
-st.markdown("""<style>
 @import url('https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,650&family=Manrope:wght@400;500;600;700&display=swap');
 html, body, [class*="css"], .stMarkdown, label, button, input {font-family:'Manrope',sans-serif !important;}
-.stApp {background:linear-gradient(180deg,#24393a 0,#0e1b1e 420px); color:#eef3ee;}
+#MainMenu, footer {visibility:hidden;}
+header[data-testid="stHeader"] {background:transparent;}
+.stApp {background:linear-gradient(180deg,var(--top) 0,var(--bg) 420px); color:var(--ink);}
 .block-container {padding:2.6rem 2.4rem 4rem; max-width:1440px;}
-section[data-testid="stSidebar"] {background:#0a1517; border-right:1px solid #27403f;}
-.logo .mk {background:#f2a65a; border-radius:50% 50% 50% 8px; box-shadow:none;}
-.logo .mk svg {stroke:#0a1517;}
+
+section[data-testid="stSidebar"] {background:var(--side); border-right:1px solid var(--line);}
+section[data-testid="stSidebar"] > div {padding-top:.6rem;}
+.logo {display:flex; align-items:center; gap:.65rem; margin:.4rem 0 1.2rem .3rem;}
+.logo .mk {width:34px; height:34px; border-radius:50% 50% 50% 8px; background:#f2a65a; display:grid; place-items:center;}
+.logo .mk svg {width:19px; height:19px; stroke:#0a1517; fill:none; stroke-width:2.2; stroke-linecap:round;}
+.logo .t {font-weight:650; font-size:1.2rem; line-height:1; color:var(--ink);}
+.logo .s {font-size:.7rem; color:var(--soft); margin-top:.2rem; line-height:1.25;}
 .logo .t, .ttl, .sec, .hero .nm, .hero .aqi .n, .tile .v, .card h4 {font-family:'Fraunces',Georgia,serif !important;}
-.logo .s, .sidecard .a, .sidecard .c, .sub, .tile .l, .tile .v small, .note, .legend, .guide span {color:#93aaa6;}
-section[data-testid="stSidebar"] div[role="radiogroup"] label {border-radius:10px; color:#93aaa6;}
-section[data-testid="stSidebar"] div[role="radiogroup"] label:hover {background:#15272a; color:#eef3ee;}
-section[data-testid="stSidebar"] div[role="radiogroup"] label:has(input:checked) {background:#15272a; color:#f2a65a; box-shadow:inset 3px 0 0 #f2a65a;}
-.sidecard {background:transparent; border:0; border-top:1px solid #27403f; border-radius:0;}
-.ttl {font-size:clamp(2rem,4vw,3.1rem); font-weight:500;}
-.chip {background:transparent; border-color:#27403f; border-radius:99px;}
-.sec {font-size:1.35rem; font-weight:500; margin:2.4rem 0 .9rem;}
-.hero {border-radius:28px 28px 28px 6px; padding:2.2rem; box-shadow:0 24px 60px -24px rgba(0,0,0,.7);}
-.hero .aqi {background:transparent; border-radius:0; border-right:1px solid currentColor; padding:0 1.8rem 0 0;}
-.hero .aqi .n {font-size:5.6rem; font-weight:500;}
-.hero .nm {font-size:2.1rem;}
-.hero .pl {flex-wrap:wrap;}
-.tile {background:transparent; border:0; border-top:2px solid #27403f; border-radius:0; padding:.8rem .1rem;}
-.tile .v {font-size:1.75rem; font-weight:500;}
-div[data-testid="stMetric"] {border-top:2px solid #27403f; padding:.8rem .1rem;}
+.sidecard {margin-top:2rem; border-top:1px solid var(--line); padding:1rem 0;}
+.sidecard .a, .sidecard .c {font-size:.74rem; color:var(--soft); line-height:1.5;}
+.sidecard .b {font-size:1.02rem; font-weight:700; margin:.15rem 0 .6rem; color:var(--ink);}
+.dot {display:inline-block; width:8px; height:8px; border-radius:50%; background:#6fae2f; margin-right:.4rem;}
+
+.top {display:flex; justify-content:space-between; align-items:flex-end; gap:1rem; margin-bottom:1.3rem; flex-wrap:wrap;}
+.ttl {font-size:clamp(2rem,4vw,3.1rem); font-weight:500; line-height:1.15; color:var(--ink);}
+.sub {font-size:.92rem; color:var(--soft); margin-top:.35rem; max-width:760px; line-height:1.55;}
+.chip {border:1px solid var(--line); color:var(--soft); border-radius:99px; padding:.5rem .9rem; font-size:.8rem; white-space:nowrap;}
+.card, .guide, div[data-testid="stPlotlyChart"] {background:var(--card); border:1px solid var(--line);}
+.card {border-radius:20px; padding:1.2rem 1.3rem; color:var(--ink);}
+.card h4 {margin:0 0 .7rem; font-size:1rem; color:var(--ink);}
+.body {line-height:1.75; font-size:.93rem; color:var(--ink);}
+
+.hero {border-radius:28px 28px 28px 6px; padding:2.2rem; position:relative; overflow:hidden;}
+.hero .row {display:flex; align-items:center; gap:1.3rem;}
+.hero .aqi {border-right:1px solid currentColor; padding-right:1.8rem; text-align:center;}
+.hero .aqi .n {font-size:5.6rem; font-weight:500; line-height:1;}
+.hero .aqi .u {font-size:.72rem; margin-top:.2rem;}
+.hero .nm {font-size:2.1rem; line-height:1.15;}
+.hero .adv {margin-top:.4rem; font-size:.92rem; line-height:1.5; max-width:520px;}
+.hero svg.mask {position:absolute; right:1.4rem; top:50%; transform:translateY(-50%); width:92px; height:92px;
+  fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; opacity:.5;}
+.hero .pl {display:flex; flex-wrap:wrap; gap:2rem; border-top:1px solid currentColor; margin-top:1.2rem; padding-top:.85rem; font-size:.92rem;}
+
+div[data-testid="stMetric"] {border-top:2px solid var(--line); padding:.8rem .1rem;}
 div[data-testid="stMetricValue"] {font-family:'Fraunces',Georgia,serif; font-size:1.6rem;}
-.card, .guide, div[data-testid="stPlotlyChart"] {background:#15272a; border-color:#27403f;}
-.row2 {border-bottom-color:#27403f;}
-div[data-testid="stDataFrame"], div[data-testid="stExpander"] {border-color:#27403f;}
+.legend {display:flex; flex-wrap:wrap; gap:.4rem 1rem; margin:.7rem 0 0 .2rem; font-size:.76rem; color:var(--soft);}
+.legend i {display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:.4rem;}
+.note {font-size:.8rem; color:var(--soft); line-height:1.55; max-width:900px; margin:.5rem 0 0 .2rem;}
+.sec {font-weight:500; font-size:1.35rem; margin:2.4rem 0 .9rem; color:var(--ink);}
+.row2 {display:flex; justify-content:space-between; padding:.55rem 0; font-size:.88rem; border-bottom:1px solid var(--line);}
+.row2:last-child {border-bottom:0;}
+.row2 span i {display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:.6rem;}
+.guide {border-radius:14px; padding:.65rem .9rem; margin-bottom:.55rem; border-left-width:6px; color:var(--ink);}
+.guide b {font-size:.86rem;}
+.guide span {display:block; font-size:.76rem; color:var(--soft); line-height:1.45; margin-top:.15rem;}
+div[data-testid="stPlotlyChart"] {border-radius:20px; overflow:hidden;}
+div[data-testid="stDataFrame"], div[data-testid="stExpander"] {border:1px solid var(--line); border-radius:14px; overflow:hidden;}
+button[data-baseweb="tab"] {font-weight:600;}
 @media (max-width:700px) {.block-container {padding:3rem 1rem;} .hero .row {flex-wrap:wrap;} .hero svg.mask {display:none;}}
-</style>""", unsafe_allow_html=True)
-# ---------- Akhir tampilan ----------
+"""
+st.markdown(f"<style>{VARS}{CSS}</style>", unsafe_allow_html=True)
 
 MASK = ('<svg class="mask" viewBox="0 0 64 64"><path d="M12 22c8-4 32-4 40 0v12c0 10-9 18-20 18S12 44 12 34z"/>'
         '<path d="M12 28H5M52 28h7M20 34h24M22 40h20"/></svg>')
@@ -199,6 +148,11 @@ def head(t, s="", chip=""):
 
 def note(t):
     html(f'<div class="note">{t}</div>')
+
+
+def footer():
+    html('''<div style="margin-top:3rem; padding-top:1rem; border-top:1px solid var(--line); text-align:center;
+        font-size:.8rem; color:var(--soft)">Dibuat oleh <b style="color:var(--ink)">Ravlindo &amp; Sofyan</b></div>''')
 
 
 def pick(cols, *keys):
@@ -240,10 +194,11 @@ def kat(a):
 
 
 def show(fig):
+    cfg = {"displayModeBar": False}
     try:
-        st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+        st.plotly_chart(fig, width="stretch", theme=None, config=cfg)
     except TypeError:
-        st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+        st.plotly_chart(fig, use_container_width=True, theme=None, config=cfg)
 
 
 def table(df, **kw):
@@ -255,14 +210,15 @@ def table(df, **kw):
 
 def style(fig, h=380, legend=True, unified=True):
     fig.update_layout(
-        template="plotly_dark", height=h, margin=dict(l=14, r=14, t=40, b=10),
-        font=dict(family="Plus Jakarta Sans", size=12, color=SOFT),
+        template="plotly_dark" if P["base"] == "dark" else "plotly_white",
+        height=h, margin=dict(l=50, r=36, t=60, b=40),
+        font=dict(family="Manrope", size=12, color=SOFT),
         paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)", showlegend=legend,
         hovermode="x unified" if unified else "closest",
-        hoverlabel=dict(bgcolor="#2a2d45", font_color="#eef0f7", bordercolor="#3a3e5c"),
+        hoverlabel=dict(bgcolor=P["card"], font_color=INK, bordercolor=LINE),
         legend=dict(orientation="h", y=1.14, x=0, bgcolor="rgba(0,0,0,0)"))
-    fig.update_xaxes(showgrid=False, linecolor=LINE, zeroline=False)
-    fig.update_yaxes(gridcolor=GRID, zeroline=False)
+    fig.update_xaxes(showgrid=False, linecolor=LINE, zeroline=False, automargin=True)
+    fig.update_yaxes(gridcolor=GRID, zeroline=False, automargin=True)
     return fig
 
 
@@ -335,28 +291,29 @@ def skema_dan_cuplikan(nama, n):
 
 def peta(pts, mode="Kepadatan", h=520):
     baru = hasattr(px, "density_map")
+    gelap = P["base"] == "dark"
+    gaya = "carto-darkmatter" if gelap else "carto-positron"
     pusat = dict(lat=-0.5, lon=112.5)
     if mode == "Kepadatan":
         kw = dict(lat="lat", lon="lon", radius=8, zoom=4.6, center=pusat,
                   color_continuous_scale=[[0, "rgba(255,200,0,0)"], [0.25, "#ffb454"], [0.6, "#ff5a2c"],
-                                          [0.85, "#e5174a"], [1, "#ffffff"]])
+                                          [0.85, "#e5174a"], [1, "#ffffff" if gelap else "#6b0022"]])
         if pts["frp"].notna().any():
             kw["z"] = "frp"
-        mp = (px.density_map(pts, map_style="carto-darkmatter", **kw) if baru
-              else px.density_mapbox(pts, mapbox_style="carto-darkmatter", **kw))
+        mp = (px.density_map(pts, map_style=gaya, **kw) if baru
+              else px.density_mapbox(pts, mapbox_style=gaya, **kw))
         mp.update_layout(coloraxis_showscale=False)
     else:
-        kw = dict(lat="lat", lon="lon", zoom=4.6, center=pusat, opacity=0.75, color_discrete_sequence=["#ff6b57"])
-        mp = (px.scatter_map(pts, map_style="carto-darkmatter", **kw) if baru
-              else px.scatter_mapbox(pts, mapbox_style="carto-darkmatter", **kw))
+        kw = dict(lat="lat", lon="lon", zoom=4.6, center=pusat, opacity=0.75,
+                  color_discrete_sequence=["#ff6b57" if gelap else "#d63a24"])
+        mp = (px.scatter_map(pts, map_style=gaya, **kw) if baru
+              else px.scatter_mapbox(pts, mapbox_style=gaya, **kw))
     mk = dict(lat=[-0.2], lon=[109.4], mode="markers+text", text=["Kubu Raya"], textposition="top right",
-              textfont=dict(color="#eef0f7", size=12),
-              marker=dict(size=12, color="#8b92f0"), showlegend=False, hoverinfo="skip")
+              textfont=dict(color=INK, size=12),
+              marker=dict(size=12, color="#6b72d6"), showlegend=False, hoverinfo="skip")
     mp.add_trace(go.Scattermap(**mk) if baru else go.Scattermapbox(**mk))
     mp.update_layout(height=h, margin=dict(l=0, r=0, t=0, b=0), paper_bgcolor="rgba(0,0,0,0)")
     return mp
-# ---------- Tampilan ----------
-INK, SOFT, LINE, BRAND, GRID = "#eef3ee", "#93aaa6", "#27403f", "#f2a65a", "#223a3b"
 
 
 try:
@@ -368,16 +325,94 @@ except Exception as err:
 T, PM = K["tgl"], K["pm"]
 last = df.iloc[-1]
 
+
 # --------------------------------------------------------------------------
 # Menu samping
 # --------------------------------------------------------------------------
+def ganti_tema():
+    st.session_state["gelap"] = not st.session_state["gelap"]
+
+
+def buka_tutup():
+    st.session_state["buka"] = not st.session_state["buka"]
+
+
+# Sidebar ringkas (rel ikon) atau lebar, mengikuti st.session_state["buka"]
+def pilih_menu(nama):
+    st.session_state["menu"] = nama
+
+
+st.session_state.setdefault("menu", MENU[0])
+page = st.session_state["menu"]
+buka, gelap = st.session_state["buka"], st.session_state["gelap"]
+aktif = f".st-key-rail_menu{MENU.index(page)}"
+
+SB = 'section[data-testid="stSidebar"]'
+LEBAR = "272px" if buka else "96px"
+RAIL = f"""
+{SB}:not([data-collapsed="true"]):not([aria-expanded="false"]) {{width:{LEBAR} !important; min-width:{LEBAR} !important; max-width:{LEBAR} !important;}}
+{SB} {{background:transparent; border:0;}}
+{SB} [data-testid="stSidebarContent"] {{background:var(--side); border:1px solid var(--line); border-radius:20px;
+  margin:12px 0 12px 12px; height:calc(100% - 24px); overflow-x:hidden; scrollbar-width:none;}}
+{SB} [data-testid="stSidebarHeader"], {SB} [data-testid="stSidebarResizeHandle"] {{display:none;}}
+{SB} [data-testid="stSidebarUserContent"] {{padding:20px 12px;}}
+{SB} [data-testid="stVerticalBlock"] {{gap:.25rem;}}
+{SB} .logo {{height:36px; margin:0 0 28px; padding:0 0 16px; box-sizing:content-box;
+  border-bottom:1px solid var(--line);}}
+
+/* Semua tombol sidebar */
+{SB} [class*="st-key-rail_"], {SB} [class*="st-key-rail_"] div:has(button) {{width:100% !important;}}
+{SB} [class*="st-key-rail_"] button {{width:100%; height:44px; min-height:44px; background:transparent;
+  border:0; border-radius:12px; box-shadow:none; color:var(--soft); transition:background .15s, color .15s;}}
+{SB} [class*="st-key-rail_"] button:hover {{background:var(--card); color:var(--ink);}}
+{SB} [class*="st-key-rail_"] button p {{font-size:.92rem; font-weight:600; white-space:nowrap;}}
+{SB} [class*="st-key-rail_"] button span[data-testid="stIconMaterial"] {{font-size:1.3rem;}}
+{SB} {aktif} button, {SB} {aktif} button:hover {{color:var(--brand);
+  background:color-mix(in srgb, var(--brand) 15%, transparent);}}
+{SB} .st-key-rail_tema {{margin-top:12px; padding-top:12px; border-top:1px solid var(--line);}}
+"""
+if buka:  # tombol tutup sejajar dengan logo, semua ikon menu rata kiri
+    RAIL += f"""
+{SB} [class*="st-key-rail_"] button, {SB} [class*="st-key-rail_"] button > div {{justify-content:flex-start; gap:.75rem;}}
+{SB} [class*="st-key-rail_"] button {{padding:0 12px;}}
+{SB} [data-testid="stSidebarUserContent"] [data-testid="stVerticalBlock"] {{position:relative;}}
+{SB} .logo {{margin-left:4px; padding-right:44px;}}
+{SB} .st-key-rail_buka {{position:absolute; top:0; right:0; width:36px !important; z-index:5;}}
+{SB} .st-key-rail_buka button {{width:36px; height:36px; min-height:36px; padding:0;
+  border:1px solid var(--line); border-radius:10px;}}
+{SB} .st-key-rail_buka button, {SB} .st-key-rail_buka button > div {{justify-content:center; gap:0;}}
+"""
+else:  # rel ikon: semua tombol selebar 44px dan di tengah
+    RAIL += f"""
+{SB} [data-testid="stVerticalBlock"] > div:not([class*="st-key-rail_"]):not(:has(.logo)) {{display:none;}}
+{SB} [data-testid="stSidebarUserContent"] {{padding:20px 0;}}
+{SB} .logo {{justify-content:center; margin-left:0; margin-right:0;}}
+{SB} .logo > div:not(.mk) {{display:none;}}
+{SB} [class*="st-key-rail_"] button {{width:44px; margin:0 auto; padding:0; display:flex; justify-content:center;}}
+{SB} [class*="st-key-rail_"] button > div {{justify-content:center; gap:0;}}
+{SB} .st-key-rail_buka button {{border:1px solid var(--line);}}
+{SB} .st-key-rail_buka {{margin-bottom:8px;}}
+"""
+# Teks tombol disembunyikan secara visual (tetap terbaca pembaca layar)
+sembunyi = f"{SB} .st-key-rail_buka" if buka else f'{SB} [class*="st-key-rail_"]'
+RAIL += f"""
+{sembunyi} button [data-testid="stMarkdownContainer"] {{position:absolute; width:1px; height:1px;
+  overflow:hidden; clip-path:inset(50%);}}
+"""
+st.markdown(f"<style>{RAIL}</style>", unsafe_allow_html=True)
+
 with st.sidebar:
     html('''<div class="logo"><div class="mk"><svg viewBox="0 0 24 24"><path d="M3 8h11a3 3 0 1 0-3-3M3 12h16a3 3 0 1 1-3 3M3 16h8"/></svg></div>
-        <div><div class="t">PAVANA</div><div class="s">Asap dan titik panas Kalimantan</div></div></div>''')
-    page = st.radio("Menu", MENU, label_visibility="collapsed")
-    html(f'''<div class="sidecard"><div class="a">Status data</div>
-        <div class="b"><span class="dot"></span>Tersedia</div>
-        <div class="c">Data harian hingga {last[T].strftime('%d-%m-%Y')}.<br>PM2.5 dari model CAMS, hotspot dari NASA FIRMS.</div></div>''')
+        <div><div class="t">PAVANA</div><div class="s">Asap dan titik panas</div></div></div>''')
+    st.button("Tutup menu" if buka else "Buka menu", key="rail_buka", on_click=buka_tutup,
+              icon=":material/left_panel_close:" if buka else ":material/left_panel_open:",
+              help="Tutup menu" if buka else "Buka menu")
+    for i, (nama, ikon) in enumerate(zip(MENU, IKON)):
+        st.button(nama, icon=f":material/{ikon}:", key=f"rail_menu{i}", on_click=pilih_menu,
+                  args=(nama,), help=None if buka else nama)
+    st.button("Mode terang" if gelap else "Mode gelap", key="rail_tema", on_click=ganti_tema,
+              icon=":material/light_mode:" if gelap else ":material/dark_mode:",
+              help=None if buka else ("Mode terang" if gelap else "Mode gelap"))
 
 
 def explorer(nama, judul_, key):
@@ -445,8 +480,7 @@ if page == "Kualitas udara":
     main, side = st.columns([2.7, 1.05], gap="large")
 
     with main:
-        html(f"""<div class="hero" style="background:{bg}; color:{fg};
-            background-image:radial-gradient(circle at 90% 0%, rgba(255,255,255,.38), rgba(255,255,255,0) 55%)">
+        html(f"""<div class="hero" style="background:{bg}; color:{fg};">
             {MASK}
             <div class="row"><div class="aqi"><div class="n">{a}</div><div class="u">AQI US</div></div>
             <div><div class="nm">{nm}</div><div class="adv">{adv}</div></div></div>
@@ -468,7 +502,7 @@ if page == "Kualitas udara":
         fig = go.Figure(go.Bar(x=x[T], y=x["aqi"], marker_color=[kat(v)[2] for v in x["aqi"]],
                                marker_cornerradius=4,
                                hovertemplate="%{x|%d-%m-%Y}: AQI %{y}<extra></extra>"))
-        fig.update_layout(title=judul("AQI harian Kubu Raya"), yaxis=dict(title="AQI US"), xaxis=dict(title="Tanggal"), bargap=0.25)
+        fig.update_layout(title=judul("AQI harian Kubu Raya"), yaxis=dict(title="AQI US"), xaxis=dict(tickformat="%d %b"), bargap=0.25)
         show(style(fig, 300, legend=False, unified=False))
         legend()
         buruk = int((x["aqi"] > 100).sum())
@@ -489,16 +523,16 @@ if page == "Kualitas udara":
         x60 = df.tail(60)
         ma = x60[PM].rolling(7, min_periods=1).mean()
         f = go.Figure()
-        f.add_trace(go.Scatter(x=x60[T], y=ma, mode="lines", line=dict(color="#e8eaf6", width=2.6, shape="spline"),
-                               fill="tozeroy", fillcolor="rgba(124,131,230,.12)",
+        f.add_trace(go.Scatter(x=x60[T], y=ma, mode="lines", line=dict(color=P["strong"], width=2.6, shape="spline"),
+                               fill="tozeroy", fillcolor="rgba(124,131,230,.14)",
                                hovertemplate="%{x|%d-%m-%Y}<br>%{y:.1f} µg/m³<extra></extra>"))
         f.add_trace(go.Scatter(x=[x60[T].iloc[-1]], y=[ma.iloc[-1]], mode="markers",
-                               marker=dict(size=11, color="#ff9b57", line=dict(color="#fff", width=2)),
+                               marker=dict(size=11, color="#ff9b57", line=dict(color=P["card"], width=2)),
                                hoverinfo="skip"))
         f.add_annotation(x=x60[T].iloc[-1], y=ma.iloc[-1], text=f"{fmt(ma.iloc[-1], 1)} µg/m³", showarrow=False,
-                         yshift=26, xshift=-30, bgcolor="#2a2d45", bordercolor="#3a3e5c", borderpad=6,
-                         font=dict(color="#eef0f7", size=11))
-        f.update_layout(title=judul("PM2.5, rata-rata 7 hari"), yaxis=dict(title="µg/m³"), xaxis=dict(title="Tanggal"))
+                         yshift=26, xshift=-30, bgcolor=P["card"], bordercolor=LINE, borderpad=6,
+                         font=dict(color=INK, size=11))
+        f.update_layout(title=judul("PM2.5, rata-rata 7 hari"), yaxis=dict(title="µg/m³"), xaxis=dict(tickformat="%d %b", nticks=4, tickangle=0))
         show(style(f, 280, legend=False, unified=False))
 
         # Donut sebaran kategori 90 hari
@@ -508,10 +542,10 @@ if page == "Kualitas udara":
         urut = [k for k in KAT if k[1] in cnt.index]
         top = max(urut, key=lambda k: cnt[k[1]])
         dn = go.Figure(go.Pie(labels=[k[1] for k in urut], values=[int(cnt[k[1]]) for k in urut], hole=0.74,
-                              marker=dict(colors=[k[2] for k in urut], line=dict(color="#1e2030", width=3)),
+                              marker=dict(colors=[k[2] for k in urut], line=dict(color=P["card"], width=3)),
                               sort=False, textinfo="none",
                               hovertemplate="%{label}: %{value} hari<extra></extra>"))
-        dn.add_annotation(text=f"<b style='font-size:26px;color:#eef0f7'>{cnt[top[1]] / cnt.sum() * 100:.0f}%</b>"
+        dn.add_annotation(text=f"<b style='font-size:26px;color:{INK}'>{cnt[top[1]] / cnt.sum() * 100:.0f}%</b>"
                                f"<br><span style='font-size:11px'>{top[1] if len(top[1]) < 14 else 'Dominan'}</span>",
                           showarrow=False)
         dn.update_layout(title=judul("Sebaran 90 hari"))
@@ -539,6 +573,7 @@ elif page == "Tren dan analisis":
     d = df[(df[T].dt.date >= s) & (df[T].dt.date <= e)].copy()
     if d.empty:
         st.warning("Tidak ada data pada rentang ini.")
+        footer()
         st.stop()
     d["ma"] = d[PM].rolling(jend, min_periods=1).mean()
     d["tahun"], d["bln"] = d[T].dt.year, d[T].dt.month
@@ -557,12 +592,13 @@ elif page == "Tren dan analisis":
         for lo, hi, c in [(0, 9, KAT[0][2]), (9, 35.4, KAT[1][2]), (35.4, 55.4, KAT[2][2]), (55.4, 125.4, KAT[3][2]),
                           (125.4, 225.4, KAT[4][2]), (225.4, 1e4, KAT[5][2])]:
             if lo < ymax:
-                fig.add_hrect(y0=lo, y1=min(hi, ymax), fillcolor=c, opacity=0.09, line_width=0, layer="below")
+                fig.add_hrect(y0=lo, y1=min(hi, ymax), fillcolor=c, opacity=0.09 if P["base"] == "dark" else 0.16,
+                              line_width=0, layer="below")
         if K["hot"]:
             fig.add_trace(go.Scatter(x=d[T], y=d[K["hot"]], name="Hotspot (kanan)", yaxis="y2", fill="tozeroy",
                                      line=dict(color="rgba(255,107,87,.6)", width=1), fillcolor="rgba(255,107,87,.15)"))
-        fig.add_trace(go.Scatter(x=d[T], y=d[PM], name="PM2.5 harian", line=dict(color="#6b7194", width=1)))
-        fig.add_trace(go.Scatter(x=d[T], y=d["ma"], name=f"Rata-rata {jend} hari", line=dict(color="#aab0ff", width=2.6)))
+        fig.add_trace(go.Scatter(x=d[T], y=d[PM], name="PM2.5 harian", line=dict(color=P["raw"], width=1)))
+        fig.add_trace(go.Scatter(x=d[T], y=d["ma"], name=f"Rata-rata {jend} hari", line=dict(color=P["avg"], width=2.6)))
         fig.update_layout(title=judul("PM2.5 harian dan hotspot sekitar"), yaxis=dict(title="µg/m³", range=[0, ymax]),
                           yaxis2=dict(title="hotspot", overlaying="y", side="right", showgrid=False),
                           xaxis=dict(rangeslider=dict(visible=True, thickness=0.05)))
@@ -603,7 +639,7 @@ elif page == "Tren dan analisis":
                                    columns=["jeda", "rho"])
                 bt = lag.loc[lag["rho"].idxmax()]
                 f = go.Figure(go.Bar(x=lag["jeda"], y=lag["rho"], text=lag["rho"].round(2), textposition="outside",
-                                     marker_color=[BRAND if j == bt["jeda"] else "#3a3e5c" for j in lag["jeda"]],
+                                     marker_color=[BRAND if j == bt["jeda"] else P["muted"] for j in lag["jeda"]],
                                      marker_cornerradius=5))
                 f.update_layout(title=judul("Hotspot terhadap PM2.5 menurut jeda"),
                                 xaxis=dict(title="jeda (hari)", dtick=1), yaxis=dict(title="rho Spearman"))
@@ -645,7 +681,7 @@ elif page == "Peta hotspot":
         f = px.bar(hb, x="bulan", y="n", color="sensor", labels={"n": "deteksi", "bulan": "", "sensor": ""})
     else:
         f = go.Figure(go.Bar(x=tot.index, y=tot.values, marker_cornerradius=4,
-                             marker_color=[BRAND if x == rekor else "#3a3e5c" for x in tot.index]))
+                             marker_color=[BRAND if x == rekor else P["muted"] for x in tot.index]))
         f.update_layout(yaxis=dict(title="deteksi"))
     f.update_layout(title=judul("Deteksi per bulan"), xaxis=dict(title="Bulan"), yaxis=dict(title="deteksi"))
     show(style(f, 320, legend=pisah, unified=pisah))
@@ -682,6 +718,7 @@ elif page == "Stasiun pemantau":
     if not (v_pm and v_stn):
         st.warning("Kolom PM2.5 atau stasiun tidak terdeteksi.")
         table(obs.head(200))
+        footer()
         st.stop()
     rg = obs.groupby(v_stn)[v_pm].agg(rata="mean", maks="max").reset_index().sort_values("maks", ascending=False)
     rg["AQI maks"] = rg["maks"].apply(aqi_us)
@@ -719,7 +756,7 @@ elif page == "Cuaca":
         cols = {"Curah hujan (mm)": K["hujan"], "Kelembapan (%)": K["rh"], "Angin": K["angin"], "Suhu": K["suhu"]}
         for nama, c in cols.items():
             if c:
-                f = px.area(df, x=T, y=c, labels={c: nama, T: ""}, color_discrete_sequence=["#8b92f0"])
+                f = px.area(df, x=T, y=c, labels={c: nama, T: ""}, color_discrete_sequence=["#6b72d6"])
                 f.update_layout(title=judul(nama))
                 show(style(f, 240, legend=False))
                 st.markdown("")
@@ -763,15 +800,17 @@ elif page == "Semua data":
 # --------------------------------------------------------------------------
 else:
     head("Tentang PAVANA", "Metode, sumber data, dan batasan.")
-    html("""<div class="card"><h4>Metode</h4><div style="line-height:1.75;color:#c9cde0;font-size:.93rem">
+    html("""<div class="card"><h4>Metode</h4><div class="body">
         PM2.5 berasal dari keluaran model CAMS (Copernicus) melalui Open-Meteo, bukan sensor di lokasi.<br>
         AQI dihitung dengan rumus EPA (AQI US) dari PM2.5 rata-rata 24 jam, sama seperti IQAir. Pedoman WHO 24 jam: 15 µg/m³.<br>
         Hotspot adalah deteksi anomali panas oleh MODIS dan VIIRS, bukan luas area terbakar. Produk NRT dan SP bisa memuat deteksi yang sama.<br>
         Korelasi Spearman menunjukkan asosiasi, bukan sebab-akibat.</div></div>""")
     st.markdown("")
-    html("""<div class="card"><h4>Sumber data</h4><div style="line-height:1.75;color:#c9cde0;font-size:.93rem">
+    html("""<div class="card"><h4>Sumber data</h4><div class="body">
         NASA FIRMS, Open-Meteo (CAMS dan cuaca), observasi stasiun PM2.5. Dataset tim: Hugging Face SoftMottionn/karhutla-kalimantan, disalin dan diperiksa dari myudak/pavana.<br>
         Tugas 2 Analisis Big Data.</div></div>""")
     st.markdown("")
     with st.expander("Kolom yang terdeteksi pada data harian"):
         st.json(K)
+
+footer()
