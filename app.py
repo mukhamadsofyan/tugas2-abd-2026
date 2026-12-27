@@ -1,3 +1,6 @@
+import base64
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import plotly.express as px
@@ -127,6 +130,22 @@ div[data-testid="stPlotlyChart"] {border-radius:20px; overflow:hidden;}
 div[data-testid="stDataFrame"], div[data-testid="stExpander"] {border:1px solid var(--line); border-radius:14px; overflow:hidden;}
 button[data-baseweb="tab"] {font-weight:600;}
 @media (max-width:700px) {.block-container {padding:3rem 1rem;} .hero .row {flex-wrap:wrap;} .hero svg.mask {display:none;}}
+"""
+CSS += """
+.tim {display:grid; grid-template-columns:1fr 1fr; gap:1rem;}
+.tim .card {text-align:center;}
+.tim img, .tim .av {width:100%; aspect-ratio:16/10; border-radius:14px; object-fit:cover; margin:0 0 .8rem;
+  display:grid; place-items:center; font-size:3rem; color:var(--brand); border:1px solid var(--line);}
+.tim .nama {font-family:'Fraunces',Georgia,serif; font-weight:650; font-size:1.1rem; text-align:center;}
+.tim .nim {font-size:.85rem; color:var(--soft);}
+@media (max-width:700px) {.tim {grid-template-columns:1fr;}}
+@supports (animation-timeline: view()) {
+  @media (prefers-reduced-motion: no-preference) {
+    @keyframes muncul {from {opacity:0; transform:translateY(28px);} to {opacity:1; transform:none;}}
+    .hero, .card, .sec, .guide, div[data-testid="stPlotlyChart"], div[data-testid="stMetric"] {
+      animation:muncul linear both; animation-timeline:view(); animation-range:entry 0% entry 70%;}
+  }
+}
 """
 st.markdown(f"<style>{VARS}{CSS}</style>", unsafe_allow_html=True)
 
@@ -289,6 +308,52 @@ def skema_dan_cuplikan(nama, n):
     return q.skema(con, nama).to_pandas(), q.baca_tabel(con, nama, n).to_pandas()
 
 
+def tab_prediksi():
+    """Hasil model pada data uji. Pelatihan dilakukan offline di notebooks/model_prediksi.ipynb."""
+    try:
+        p = load_any("prediksi")
+    except Exception:
+        st.info("Hasil prediksi belum tersedia di Hugging Face (prediksi_pm25.parquet).")
+        return
+    p["tanggal"] = to_dt(p["tanggal"])
+    p = p.sort_values("tanggal")
+    asli = p["pm25_asli"]
+    galat, naif = p["pm25_prediksi"] - asli, p["pm25_persistence"] - asli
+    rmse_m, rmse_n = np.sqrt((galat ** 2).mean()), np.sqrt((naif ** 2).mean())
+    mae_m, mae_n = galat.abs().mean(), naif.abs().mean()
+
+    st.caption(f"Prediksi PM2.5 satu hari ke depan, data uji {p['tanggal'].min():%d-%m-%Y} s/d "
+               f"{p['tanggal'].max():%d-%m-%Y}. Tab ini tidak mengikuti filter rentang tanggal.")
+    k = st.columns(4)
+    metric(k[0], "RMSE model", fmt(rmse_m, 2), "µg/m³")
+    metric(k[1], "RMSE persistence", fmt(rmse_n, 2), "µg/m³")
+    metric(k[2], "MAE model", fmt(mae_m, 2), "µg/m³")
+    metric(k[3], "MAE persistence", fmt(mae_n, 2), "µg/m³")
+
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=p["tanggal"], y=asli, name="Asli (CAMS)", line=dict(color=P["strong"], width=2.2)))
+    fig.add_trace(go.Scatter(x=p["tanggal"], y=p["pm25_prediksi"], name="Prediksi model", line=dict(color="#ff9b57", width=1.8)))
+    fig.add_trace(go.Scatter(x=p["tanggal"], y=p["pm25_persistence"], name="Persistence", visible="legendonly",
+                             line=dict(color=P["raw"], width=1, dash="dot")))
+    fig.update_layout(title=judul("PM2.5 asli dan prediksi"), xaxis=dict(title="Tanggal"), yaxis=dict(title="µg/m³"))
+    show(style(fig, 420))
+    note("Model Random Forest memprediksi perubahan PM2.5 dari hari ini ke besok. "
+         "Persistence berarti menebak besok sama dengan hari ini.")
+
+    tinggi = asli >= 55
+    teks = (f"Selisih MAE model terhadap persistence {fmt(mae_m - mae_n, 2)} µg/m³ (negatif berarti model lebih baik). "
+            f"RMSE {fmt(rmse_m, 2)} berbanding {fmt(rmse_n, 2)}.")
+    if tinggi.any() and (~tinggi).any():
+        teks += (f" Pada hari di bawah 55 µg/m³, MAE model {fmt(galat[~tinggi].abs().mean(), 2)} "
+                 f"(persistence {fmt(naif[~tinggi].abs().mean(), 2)}). Pada hari tercemar, "
+                 f"{fmt(galat[tinggi].abs().mean(), 2)} (persistence {fmt(naif[tinggi].abs().mean(), 2)}).")
+    insight(teks)
+    if tinggi.any():
+        kena = int((p.loc[tinggi, "pm25_prediksi"] >= 55).sum())
+        insight(f"Model mengenali {kena} dari {int(tinggi.sum())} hari tercemar (≥ 55 µg/m³). "
+                "Lonjakan asap besar tidak ada di data latih, sehingga hasil pada hari ekstrem perlu dibaca hati-hati.")
+
+
 def peta(pts, mode="Kepadatan", h=520):
     baru = hasattr(px, "density_map")
     gelap = P["base"] == "dark"
@@ -342,8 +407,12 @@ def pilih_menu(nama):
     st.session_state["menu"] = nama
 
 
-st.session_state.setdefault("menu", MENU[0])
+# Halaman aktif disimpan di alamat (?halaman=...) supaya tetap sama setelah refresh
+if "menu" not in st.session_state:
+    dari_url = st.query_params.get("halaman")
+    st.session_state["menu"] = dari_url if dari_url in MENU else MENU[0]
 page = st.session_state["menu"]
+st.query_params["halaman"] = page
 buka, gelap = st.session_state["buka"], st.session_state["gelap"]
 aktif = f".st-key-rail_menu{MENU.index(page)}"
 
@@ -400,6 +469,48 @@ RAIL += f"""
   overflow:hidden; clip-path:inset(50%);}}
 """
 st.markdown(f"<style>{RAIL}</style>", unsafe_allow_html=True)
+
+# --------------------------------------------------------------------------
+# Tampilan HP (maks. 700px)
+# --------------------------------------------------------------------------
+M = 'body section[data-testid="stSidebar"][data-testid][data-testid]'
+HP = f"""
+header[data-testid="stHeader"] {{background:var(--top);}}
+{M} {{position:fixed !important; top:3.75rem; left:0; transform:none !important; visibility:visible !important;
+  width:100vw !important; min-width:100vw !important; max-width:100vw !important; z-index:999980;}}
+{M} [data-testid="stSidebarContent"] {{margin:0; height:100%; border-radius:0; border-width:0 0 1px;}}
+.block-container {{padding:8.5rem .9rem 5rem !important;}}
+.ttl {{font-size:1.75rem;}}
+.sub {{font-size:.85rem;}}
+.hero {{padding:1.3rem; border-radius:20px 20px 20px 6px;}}
+.hero .row {{flex-wrap:wrap; gap:.8rem;}}
+.hero .aqi {{border-right:0; padding-right:0; text-align:left;}}
+.hero .aqi .n {{font-size:4.2rem;}}
+.hero .nm {{font-size:1.6rem;}}
+.hero .pl {{gap:.4rem 1.2rem;}}
+.hero svg.mask {{display:none;}}
+[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > div {{
+  min-width:calc(50% - 1rem) !important; flex:1 1 calc(50% - 1rem) !important;}}
+div[data-testid="stMetricValue"] {{font-size:1.3rem;}}
+"""
+if buka:  # panel menu di kiri, lengkap dengan filter
+    HP += f"""
+{M} {{width:272px !important; min-width:272px !important; max-width:85vw !important;
+  height:calc(100dvh - 3.75rem) !important; box-shadow:12px 0 40px rgba(0,0,0,.45);}}
+{M} [data-testid="stSidebarContent"] {{overflow-y:auto; border-width:0 1px 0 0;}}
+"""
+else:  # hanya tombol buka menu
+    HP += f"""
+{M} {{width:68px !important; min-width:68px !important; max-width:68px !important;
+  height:60px !important; min-height:0 !important;}}
+{M} [data-testid="stSidebarContent"] {{background:transparent; border:0; overflow:hidden;}}
+{M} [data-testid="stSidebarUserContent"] {{padding:8px 0 !important;}}
+{M} [data-testid="stSidebarUserContent"] [data-testid="stVerticalBlock"] > div:not(.st-key-rail_buka) {{display:none !important;}}
+{M} .st-key-rail_buka {{margin:0;}}
+{M} .st-key-rail_buka button {{background:var(--side);}}
+"""
+st.markdown(f"<style>@media (max-width:700px) {{{HP}}}</style>", unsafe_allow_html=True)
+
 
 with st.sidebar:
     html('''<div class="logo"><div class="mk"><svg viewBox="0 0 24 24"><path d="M3 8h11a3 3 0 1 0-3-3M3 12h16a3 3 0 1 1-3 3M3 16h8"/></svg></div>
@@ -585,7 +696,7 @@ elif page == "Tren dan analisis":
     metric(k[3], "Total hotspot sekitar", fmt(d[K["hot"]].sum()))
     st.markdown("")
 
-    t1, t2, t3 = st.tabs(["Tren harian", "Pola musiman", "Pendorong"])
+    t1, t2, t3, t4 = st.tabs(["Tren harian", "Pola musiman", "Pendorong", "Prediksi"])
     with t1:
         fig = go.Figure()
         ymax = float(d[PM].max()) * 1.08
@@ -655,7 +766,7 @@ elif page == "Tren dan analisis":
             f.update_layout(title=judul("Korelasi variabel lain dengan PM2.5"),
                             xaxis=dict(range=[-0.8, 0.8], title="rho Spearman"))
             show(style(f, 340, legend=False, unified=False))
-            note("Biru negatif, merah positif. Ini asosiasi, bukan sebab-akibat.")
+            note("Biru negatif, merah positif. Ini asosiasi, bukan sebab-akibat. Kedua grafik korelasi memakai seluruh periode.")
         if var:
             st.markdown("")
             sx = st.sidebar.selectbox("Sumbu X grafik sebaran", list(var))
@@ -667,6 +778,9 @@ elif page == "Tren dan analisis":
         if len(kering) and len(basah):
             insight(f"Pada hari kering (hujan < 1 mm) PM2.5 rata-rata {fmt(kering.mean(), 1)} µg/m³ ({len(kering)} hari), "
                     f"sedangkan hari hujan {fmt(basah.mean(), 1)} µg/m³ ({len(basah)} hari). Ini asosiasi, bukan bukti sebab-akibat.")
+
+    with t4:
+        tab_prediksi()
 
 # --------------------------------------------------------------------------
 # Peta hotspot
@@ -799,7 +913,23 @@ elif page == "Semua data":
 # Tentang
 # --------------------------------------------------------------------------
 else:
-    head("Tentang PAVANA", "Metode, sumber data, dan batasan.")
+    head("Tentang PAVANA", "Dashboard asap dan titik panas untuk Kubu Raya dan Kalimantan.")
+    html('<div class="sec" style="margin-top:0">Pembuat</div>')
+    # Ganti dengan nama lengkap dan NIM: (nama, NIM, nama berkas foto)
+    PEMBUAT = [("Mohammad Ravlindo S", "202310370311115", "ravlindo.jpeg"),
+               ("Mukhamad Sofyan", "202310370311135", "sofyan.jpg")]
+    kartu = ""
+    for nama, nim, berkas in PEMBUAT:
+        foto = Path(__file__).parent / "asset" / berkas
+        if foto.exists():
+            gambar = f'<img alt="Foto {nama}" src="data:image/{"png" if foto.suffix == ".png" else "jpeg"};base64,{base64.b64encode(foto.read_bytes()).decode()}">'
+        else:
+            gambar = f'<div class="av">{nama[0]}</div>'
+        kartu += f'<div class="card">{gambar}<div class="nama">{nama}</div><div class="nim">NIM {nim}</div></div>'
+    html(f'<div class="tim">{kartu}</div>')
+    html('<div class="sec">Model prediksi PM2.5</div>')
+    tab_prediksi()
+    html('<div class="sec">Metode dan sumber</div>')
     html("""<div class="card"><h4>Metode</h4><div class="body">
         PM2.5 berasal dari keluaran model CAMS (Copernicus) melalui Open-Meteo, bukan sensor di lokasi.<br>
         AQI dihitung dengan rumus EPA (AQI US) dari PM2.5 rata-rata 24 jam, sama seperti IQAir. Pedoman WHO 24 jam: 15 µg/m³.<br>

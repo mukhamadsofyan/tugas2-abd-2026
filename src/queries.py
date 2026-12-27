@@ -215,6 +215,7 @@ TABEL = {
     "hotspot": HOTSPOT,
     "pm25": PM25_OBS,
     "prakiraan": PRAKIRAAN,
+    "prediksi": _src("prediksi_pm25.parquet"),
 }
 
 
