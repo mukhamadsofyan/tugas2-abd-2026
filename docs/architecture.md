@@ -215,14 +215,13 @@ Polars (`LazyFrame`) menerima hasil ringkas dari DuckDB (bentuk Arrow, tanpa sal
 ---
 
 ## 6. Pembagian Tugas & Tanggung Jawab Anggota Tim
-
-Tim terdiri dari **2 anggota**, sehingga peran frontend dibagi bersama.
-
-| Anggota Tim | Tanggung Jawab Utama Phase 1–4 |
-|-------------|--------------------------------|
-| **Mohammad Ravlindo Saputra** (Lead Architect / Data Pipeline & Backend) | Desain arsitektur dan `docs/architecture.md`; skrip unduh dan cache dataset (`hf_hub_download`); `src/prepare.py` (agregat); kueri DuckDB di `src/queries.py` (dedup SP/NRT, agregasi grid, window function); `Dockerfile` dan `requirements.txt`; lint GitHub Actions |
-| **Mukhamad Sofyan** (Frontend Streamlit / Visualisasi) | Transformasi Polars (rata-rata bergerak, anomali, pivot, lag); `app.py` (layout, sidebar, KPI, tab); grafik Plotly dan peta; strategi `st.cache_data`; deployment HuggingFace Spaces (staging dan production); video demo |
-| **Bersama** | Pengujian interaktivitas dan performa, penulisan `README.md`, AI Disclosure Statement, persiapan presentasi |
+ 
+Kelompok beranggotakan 2 orang, sehingga satu anggota merangkap Repo & Deploy Maintainer; nilai perorangan dihitung dari rubrik peran tersebut (lihat bagian **Penilaian** di `README.md`).
+ 
+| Anggota Tim | Peran | Tanggung Jawab Utama di Phase 1 - 4 |
+|-------------|-------|-------------------------------------|
+| Mohammad Ravlindo Saputra | Data Backend | `src/`, `tests/`, `scripts/`, `docs/`, `data/README.md`, dataset di HuggingFace |
+| Mukhamad Sofyan | Aplikasi Frontend + Repo & Deploy Maintainer | `notebooks/`, `app.py`, `.streamlit/config.toml`, `.github/`, `Dockerfile`, `requirements.txt`, `README.md`, pengaturan repo dan Streamlit Community Cloud |
 
 ### Risiko dan Mitigasi
 
