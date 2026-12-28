@@ -943,4 +943,4 @@ else:
     with st.expander("Kolom yang terdeteksi pada data harian"):
         st.json(K)
 
-footer()
+footer() 
