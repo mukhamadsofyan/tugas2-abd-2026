@@ -13,9 +13,8 @@ Identitas lengkap (nama, NIM, akun GitHub, peran) ada di [`identitas.md`](identi
 
 | No | Nama | Peran | Wilayah Kerja Utama |
 |:--:|------|-------|---------------------|
-| 1 | GANTI-NAMA-1 | **Data Backend** | `src/`, `tests/`, `scripts/`, `notebooks/`, `data/README.md`, dataset di HuggingFace |
-| 2 | GANTI-NAMA-2 | **Aplikasi Frontend** | `app.py`, `.streamlit/config.toml` |
-| 3 | GANTI-NAMA-3 | **Repo & Deploy Maintainer** | `.github/`, `Dockerfile`, `requirements.txt`, `README.md`, pengaturan repo dan Streamlit Community Cloud |
+| 1 | Mohammad Ravlindo Saputra | **Data Backend** | `src/`, `tests/`, `scripts/`,`docs/`, `data/README.md`, dataset di HuggingFace |
+| 2 | Mukhamad Sofyan | **Aplikasi Frontend** dan **Repo & Deploy Maintainer** | `notebooks/`, `app.py`, `.streamlit/config.toml`, `.github/`, `Dockerfile`, `requirements.txt`, `README.md`, pengaturan repo dan Streamlit Community Cloud |
 
 ---
 
