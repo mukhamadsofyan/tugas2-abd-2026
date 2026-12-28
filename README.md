@@ -22,7 +22,7 @@ Identitas lengkap (nama, NIM, akun GitHub, peran) ada di [`identitas.md`](identi
 
 - **Live Dashboard (Streamlit Community Cloud):** https://pavana-kalimantan.streamlit.app
 - **Dataset Olahan (HuggingFace Datasets):** https://huggingface.co/datasets/SoftMottionn/karhutla-kalimantan
-- **Video Presentasi (3–4 Menit):** GANTI-TAUTAN-VIDEO
+- **Video Presentasi (3–4 Menit):** https://youtu.be/Zmfal3tTNDs?is=J3oerrNyQU-An-PW
 
 ---
 
